@@ -8,7 +8,8 @@
 //       自测量塌缩防护）→ hljs 代码高亮 → 图片/视频经 /source/<wsId>/… 资产端点。
 // 所有请求带 X-Lan-Token 头；无任何 Tauri / 云端依赖、无任何外链。
 
-import { createMarkdownEditor } from "/editor-core.js?v=20261121-b2f131c7";
+import { createMarkdownEditor } from "/editor-core.js?v=20261121-0c3ab9c5";
+import { decodeMathEntities } from "/modules/math-entities.js?v=20261121-0c3ab9c5";
 
 const TOKEN_KEY = "mt-lan-token";
 // 第三方库缓存戳：与桌面端同源自托管（public/vendor），戳由 npm run stamp 统一维护
@@ -1264,7 +1265,7 @@ async function renderMathInPreview(container) {
     if (stale()) return;
     if (!katex) throw new Error("KaTeX 库不可用");
     mathElements.forEach((el) => {
-      const math = el.getAttribute("data-math") || "";
+      const math = decodeMathEntities(el.getAttribute("data-math") || "");
       const isBlock = el.classList.contains("math-block");
       try {
         katex.render(math, el, { throwOnError: false, displayMode: isBlock, output: "html", errorColor: "#ef4444" });
@@ -1276,7 +1277,7 @@ async function renderMathInPreview(container) {
       }
     });
   } catch (_err) {
-    if (!stale()) mathElements.forEach((el) => { el.textContent = el.getAttribute("data-math") || ""; });
+    if (!stale()) mathElements.forEach((el) => { el.textContent = decodeMathEntities(el.getAttribute("data-math") || ""); });
   }
 }
 

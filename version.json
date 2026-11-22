@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.16",
+    "version":  "2.3.17",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "公式渲染性能优化：KaTeX 结果缓存复用 + 视口外等高延后 + 密集文档合成层降级（功能不变）",
-    "releaseNotes":  "v2.3.16 release. See changelog for details.",
-    "releaseDate":  "2026-11-21"
+    "latestReleaseNotes":  "公式实体还原修复部分公式标红；长篇公式缓存归一与屏外卸载，节点1000到312，364/364测试通过",
+    "releaseNotes":  "v2.3.17 release. See changelog for details.",
+    "releaseDate":  "2026-11-22"
 }

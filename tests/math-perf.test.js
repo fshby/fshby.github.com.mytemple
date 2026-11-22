@@ -93,3 +93,21 @@ test("公式密集文档按需关闭预览常驻合成层，普通文档不受�
   assert.match(rule[1], /backdrop-filter:\s*none/, "密集文档关闭预览模糊层");
   assert.match(rule[1], /will-change:\s*auto/, "密集文档取消滚动常驻缓存");
 });
+
+test("A：缓存键归一空白，容量按文档提升且不跨块回缩", () => {
+  assert.match(modSrc, /function normalizeMathKey\(math\)/, "必须有空白归一化函数");
+  assert.match(modSrc, /replace\(\/\[ \\t\\r\\n\]\+\/g, " "\)/, "只折叠 ASCII 空白，保留 LaTeX 语义命令");
+  assert.match(modSrc, /export function ensureMathCacheCapacity\(count\)/, "必须允许按文档提升容量");
+  assert.match(modSrc, /_MAX_CACHE_LIMIT = 2000/, "容量必须有上限，避免长会话无限增长");
+  assert.match(body, /ensureMathCacheCapacity\(mathElements\.length\)/, "渲染前按公式数预热容量");
+  assert.match(body, /setMathElementKey\(el, math\)/, "归一化源码必须挂到元素上，观察器才能命中缓存");
+});
+
+test("B：块级公式屏外卸载真实 DOM，双向观察器保证回到视口恢复", () => {
+  assert.match(modSrc, /export function unloadMathElement\(el\)/, "必须有屏外卸载函数");
+  assert.match(modSrc, /entry\.isIntersecting[\s\S]{0,160}else if \(unloadMathElement\(el\)\)/,
+    "观察器必须同时处理进入与离开视口");
+  assert.match(modSrc, /_virtualizationPaused/, "复制/打印窗口必须暂停卸载");
+  assert.match(body, /if \(isBlock && io\) io\.observe\(el\)/, "可见块也要持续观察，离开时才能卸载");
+  assert.match(body, /unloadMathElement\(el\)/, "首次渲染后屏外块立即换成等高占位");
+});

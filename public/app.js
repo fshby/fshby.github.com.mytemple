@@ -1,5 +1,6 @@
-import { createMarkdownEditor } from "/editor-core.js?v=20261121-b2f131c7";
-import { mathCacheKey, katexCacheGet, katexCachePut, fillMathElement, mathNearViewport, mathDeferredObserver, flushDeferredMath } from "./modules/math-perf.js?v=20261121-b2f131c7";
+import { createMarkdownEditor } from "/editor-core.js?v=20261121-0c3ab9c5";
+import { mathCacheKey, katexCacheGet, katexCachePut, fillMathElement, mathNearViewport, mathDeferredObserver, flushDeferredMath, setMathElementKey, ensureMathCacheCapacity, unloadMathElement } from "./modules/math-perf.js?v=20261121-0c3ab9c5";
+import { decodeMathEntities } from "./modules/math-entities.js?v=20261121-0c3ab9c5";
 import { getPaperBackgroundUrl } from "./modules/paper-texture.js";
 import { escapeHtml, displayName, displayRelativePath, splitPathRef, joinPathRef, parentPathRef, compactName, splitWorkspaceRef, plainText, headingId } from "./modules/path-utils.js";
 import { extractOutline, addCnEnSpaces } from "./modules/editor-utils.js";
@@ -57,8 +58,8 @@ const LARGE_PREVIEW_BYTES = 100 * 1024;
 const LARGE_PREVIEW_DELAY = 700;
 const CHUNKED_RENDER_BYTES = 500 * 1024;
 const CHUNK_RENDER_SLICE_BYTES = 150 * 1024;
-const GRAPH_WORKER_URL = "/graph-worker.js?v=20261121-b2f131c7";
-const MARKDOWN_WORKER_URL = "/markdown-worker.js?v=20261121-b2f131c7&assets=/vendor/";
+const GRAPH_WORKER_URL = "/graph-worker.js?v=20261121-0c3ab9c5";
+const MARKDOWN_WORKER_URL = "/markdown-worker.js?v=20261121-0c3ab9c5&assets=/vendor/";
 // Markdown 渲染缓存版本戳：解析器或 CSS 规则升级时递增，确保旧缓存不被复用。
 // 2026-08-29 v1.8.102：安装包 resources 包含 public/ 前端静态文件、端口回滚；修正其他电脑安装后 404 白屏。
 const MARKDOWN_RENDER_VERSION = "20260829-v18102-install-static-bundle-port-scan";
@@ -2197,7 +2198,7 @@ async function materializePrintArtifacts(container) {
       const katex = await loadKatexAsync();
       if (katex) {
         mathEls.forEach((el) => {
-          const math = el.getAttribute("data-math") || "";
+          const math = decodeMathEntities(el.getAttribute("data-math") || "");
           const isBlock = el.classList.contains("math-block");
           try {
             katex.render(math, el, {
@@ -2221,7 +2222,7 @@ async function materializePrintArtifacts(container) {
     } catch (err) {
       console.warn("PDF KaTeX 加载失败，降级显示源码", err);
       mathEls.forEach((el) => {
-        const math = el.getAttribute("data-math") || "";
+        const math = decodeMathEntities(el.getAttribute("data-math") || "");
         el.textContent = (el.classList.contains("math-block") ? "$$" : "$") + math + (el.classList.contains("math-block") ? "$$" : "$");
         el.style.color = "#94a3b8";
         el.style.fontFamily = "monospace";
@@ -8277,11 +8278,11 @@ function loadKatexAsync() {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     // 同源自托管：katex.min.css 以相对路径引用 fonts/*.woff2，字体已一并镜像到 public/vendor/katex/。
-    link.href = "/vendor/katex/katex.min.css?v=20261121-b2f131c7";
+    link.href = "/vendor/katex/katex.min.css?v=20261121-0c3ab9c5";
     document.head.appendChild(link);
     // 再加载 JS
     const script = document.createElement("script");
-    script.src = "/vendor/katex/katex.min.js?v=20261121-b2f131c7";
+    script.src = "/vendor/katex/katex.min.js?v=20261121-0c3ab9c5";
     script.onload = () => resolve(window.katex);
     script.onerror = () => {
       _katexLoadingPromise = null;
@@ -8293,44 +8294,42 @@ function loadKatexAsync() {
   return _katexLoadingPromise;
 }
 
-// 渲染序号按「容器」维度记账（WeakMap）。
-// 沉浸模式下每个块各自调用本函数一次（预览栏是整栏一次），同帧会有 N 个块并发。
-// 旧实现用全局序号做守卫，`seq !== _mathRenderSeq` 会把前 N-1 个块的渲染全部丢弃 ——
-// 那些块里的公式永久空白，且 signature 未变时 CodeMirror 复用 DOM、挂载钩子不再触发，
-// 永远不自愈。按容器记账后各块互不干扰，同一容器内的重复调用仍能正确丢弃过期结果。
+// 渲染序号按容器记账（WeakMap）：沉浸模式同帧 N 个块并发时互不干扰；
+// 旧实现用全局序号会误丢弃 N-1 个块的渲染，且后续不再自愈。
 const _mathRenderSeqs = new WeakMap();
 async function renderMathInPreview(container) {
   if (!container) return;
   const selector = ".math-block[data-math], .math-inline[data-math]";
-  // querySelectorAll 不包含容器自身：段落内行内公式的挂载钩子拿到的就是这个
-  // `.math-inline[data-math]` 元素本身，必须一并纳入，否则它永远渲染不出来。
+  // querySelectorAll 不含容器自身；行内公式挂载钩子拿到的就是该元素，必须纳入。
   const mathElements = [
     ...(typeof container.matches === "function" && container.matches(selector) ? [container] : []),
     ...container.querySelectorAll(selector),
   ];
   if (!mathElements.length) return;
+  ensureMathCacheCapacity(mathElements.length);
   const seq = (_mathRenderSeqs.get(container) || 0) + 1;
   _mathRenderSeqs.set(container, seq);
   const stale = () => _mathRenderSeqs.get(container) !== seq;
-  // 只有主阅读/预览容器做延迟：导出 PDF 的离屏 stage 与沉浸块必须立即完整渲染。
+  // 仅主阅读/预览容器延迟；导出 stage 与沉浸块须完整渲染。
   const allowDefer = container === els.preview || container === els.markdownView;
   if (allowDefer && mathElements.length >= 16) document.body.classList.add("math-dense");
   const io = allowDefer && typeof IntersectionObserver !== "undefined" ? mathDeferredObserver(container) : null;
   if (io) {
-    // 同一容器重建：先把上一版尚未入视口的公式补齐，再丢弃旧观察项，避免它们永久空白。
+    // 重建前补齐旧延迟项，避免永久空白。
     flushDeferredMath(container);
     io.disconnect();
   }
   const pending = [];
   mathElements.forEach((el) => {
-    const math = el.getAttribute("data-math") || "";
+    const math = decodeMathEntities(el.getAttribute("data-math") || "");
     const isBlock = el.classList.contains("math-block");
+    setMathElementKey(el, math);
     const cached = katexCacheGet(math, isBlock);
     if (cached) {
       if (isBlock && cached.height > 0 && io && !mathNearViewport(el)) {
-        // 等高占位：行号同步依赖真实 offsetTop，占位高度就是上次实测的渲染高度。
+        // 等高占位：行号同步依赖真实 offsetTop。
         el.innerHTML = "";
-        // border-box 让 minHeight 等于实测的 border-box 高度，不受站点 box-sizing 影响
+        // border-box：minHeight 等于实测高度，不受站点 box-sizing 影响
         el.style.boxSizing = "border-box";
         el.style.minHeight = cached.height + "px";
         el.setAttribute("data-math-deferred", "1");
@@ -8338,6 +8337,7 @@ async function renderMathInPreview(container) {
         window.__mathPerfStats.deferred++;
       } else {
         fillMathElement(el, cached);
+        if (isBlock && io) io.observe(el);
         // 元素尚未入文档导致没记到高度的，补齐后量一次，后续重建即可延迟。
         if (cached.height <= 0 && el.isConnected) {
           const h = el.getBoundingClientRect().height;
@@ -8367,6 +8367,13 @@ async function renderMathInPreview(container) {
         window.__mathPerfStats.rendered++;
         const height = el.isConnected ? el.getBoundingClientRect().height : 0;
         katexCachePut(math, isBlock, el.innerHTML, height);
+        if (isBlock && io) {
+          io.observe(el);
+          if (height > 0 && !mathNearViewport(el)) {
+            unloadMathElement(el);
+            window.__mathPerfStats.deferred++;
+          }
+        }
       } catch (err) {
         el.textContent = math;
         el.style.color = "#ef4444";
@@ -8457,7 +8464,7 @@ function loadMermaidAsync() {
     // 同源自托管：与云端共用 public/vendor/mermaid/mermaid.min.js（npm 固定 11.12.2）。
     // 原先指向 cdn.jsdelivr.net，国内常见线路 TLS 握手被重置，所有 Mermaid 图表会
     // 一起降级成「库加载失败」。query 缓存破坏沿用桌面端统一戳，由 npm run stamp 维护。
-    script.src = "/vendor/mermaid/mermaid.min.js?v=20261121-b2f131c7";
+    script.src = "/vendor/mermaid/mermaid.min.js?v=20261121-0c3ab9c5";
     script.onload = () => resolve(window.mermaid);
     script.onerror = () => {
       _mermaidLoadingPromise = null;

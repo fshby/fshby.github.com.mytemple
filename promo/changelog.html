@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.16</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.17</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.17">v2.3.17</a> — 部分公式标红修复（HTML 实体还原）+ 长篇公式文档 A/B 优化（缓存 1229/1229、块公式节点 1000→312）</li>
             <li><a href="#v2.3.16">v2.3.16</a> — 公式渲染性能优化（KaTeX 结果缓存复用 + 视口外等高延后 + 密集文档合成层降级，功能不变）</li>
             <li><a href="#v2.3.15">v2.3.15</a> — 阅读模式版心居中与顶部留白（左右对称、行文流畅）+ 局域网手机端保存按钮可见（顶栏两行）+ 粘贴图片自动保存</li>
             <li><a href="#v2.3.14">v2.3.14</a> — 云端分享链接修复（平台升级 sharecode 适配）+ 阅读模式排版优化（宽表格不再撑破横向、文档纸卡可见）</li>
@@ -126,6 +127,38 @@
             <li><a href="#v1.8.93">v1.8.93</a> — 界面与体验升级 + 性能优化</li>
           </ul>
         </div>
+
+                <article class="doc-section reveal" id="v2.3.17">
+          <h3>v2.3.17 · 公式标红修复 + 长文公式开销再降</h3>
+<p>两个来自真实文档的反馈：一是「部分公式没正常显示」——含 <code>&gt;</code> / <code>&lt;</code> 的公式被标红成源码；二是长篇公式文档反复排版、节点膨胀。这一版把显示修复与 A/B 两层性能优化一次落地，公式语义、复制打印与 PDF 一比一导出完全不变。</p>
+
+          <h4>① 部分公式标红：还原 HTML 实体后再交给 KaTeX</h4>
+          <ul>
+            <li>根因是渲染管线先转义整行文本，行内公式在转义后的字符串上提取，<code>data-math</code> 里带着 <code>&amp;gt;</code> / <code>&amp;lt;</code>，KaTeX 不认 HTML 实体就按错误样式吐源码。现在只在公式入参处做两层实体还原，普通正文、代码块与 Markdown 规则一点没动。</li>
+            <li>桌面预览、局域网访客页、云端工作台与分享页、PDF/HTML 导出共五处入口统一同一规则；PDF 仍用官方完整 KaTeX CSS + 内联字体，导出一比一不受影响。</li>
+          </ul>
+
+          <h4>② A：缓存键归一 + 容量按文档提升</h4>
+          <ul>
+            <li>缓存键只折叠 ASCII 空白（<code>\,</code> <code>\;</code> 等 LaTeX 语义命令不动），同一公式的不同换行/空格写法复用同一份排版。</li>
+            <li>容量从固定 400 改为按文档公式数只升不降（上限 2000）：1229 条公式的文档实测缓存 <b>1229/1229</b>，旧上限会淘汰 <b>829</b> 条；空白变体命中确认生效。</li>
+          </ul>
+
+          <h4>③ B：块级公式屏外真正卸载</h4>
+          <ul>
+            <li>上一版只延后「首次填充」，已渲染的块公式仍常驻。现在观察器改为双向：离开视口的块公式换成实测等高占位、回到附近再恢复真实 KaTeX DOM，滚动时不会看到填空瞬间。</li>
+            <li>复制与打印窗口暂停卸载并强制补齐，导出离屏画布与沉浸编辑块照常完整渲染；行内公式仍即时渲染（此前行内等高占位出现累计偏移，没有复用那条路）。</li>
+          </ul>
+
+          <h4>验证</h4>
+          <ul>
+            <li>真浏览器截图公式：3 条含实体公式修复前各 1 个错误节点、修复后 <b>0</b>；1 条正常公式输出不变。</li>
+            <li>200 条块公式节点数 <b>1000 → 312</b>（卸载 172 条），滚到底部末条正常恢复，补齐后回到 1000 且无残留占位。</li>
+            <li>自动化测试 <b>364/364</b>、启动护栏 <b>22/22</b>、性能预算 <b>9/9</b>（输入 P95 5.7ms、帧 5.9ms、首屏堆 5.27MB）；主文件 791930 B，仍在 792000 B 预算内。</li>
+          </ul>
+
+          <p class="doc-meta">纯渲染层修复与优化；编辑、保存、导入导出、云同步与局域网共享协议不变，无需迁移文档或配置。</p>
+        </article>
 
                 <article class="doc-section reveal" id="v2.3.16">
           <h3>v2.3.16 · 公式渲染性能：重建 149.6ms → 31.1ms</h3>
