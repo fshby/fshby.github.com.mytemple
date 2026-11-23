@@ -111,8 +111,9 @@ test("授权检查超时按「结论未知」处理，绝不判成未授权", as
   // 首次（冷启动）校验使用更宽松的超时（后端要现算 WMI 指纹）
   assert.match(appSource, /LICENSE_FIRST_TIMEOUT_MS/);
   assert.match(appSource, /opts\.first \? LICENSE_FIRST_TIMEOUT_MS : LICENSE_NET_TIMEOUT_MS/);
-  // 启动流程里有针对 _transient 的重试循环
-  assert.match(appSource, /result && result\._transient; i \+= 1/);
+  // 启动流程里针对 _transient 只有一次快速重试，然后交给后台轮询（不再 6 次串行阻塞启动）
+  assert.match(appSource, /result && result\._transient[\s\S]{0,120}setTimeout\(r, 300\)/);
+  assert.doesNotMatch(appSource, /i < 6/);
   // 三处判「未授权」的入口都必须排除 _transient
   assert.match(appSource, /!result\.activated && !result\._transient && state\.licenseValidatedAt > 0/);
   assert.match(appSource, /netResult\.activated \|\| netResult\._transient/);

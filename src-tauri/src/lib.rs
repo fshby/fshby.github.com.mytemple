@@ -415,15 +415,6 @@ fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 pub fn run() {
     env_logger::init();
 
-    // ── 0.1 预热授权缓存（后台线程，不阻塞启动）─────────────
-    // verify_license 首次调用需 PowerShell 查询 WMI（CPU/磁盘/主板/UUID + OS 安装时间），
-    // 单次耗时 2~5s。若不预热，前端首次 /api/license/check 会因 1.5s 超时误判为「未授权」
-    // 并弹出授权窗口，几秒后缓存就绪才自动消失。这里在进程最早时刻启动后台线程预热，
-    // 确保前端发起授权检查时缓存已就绪（微秒级返回）。
-    std::thread::spawn(|| {
-        crate::license::prewarm_caches();
-    });
-
     // ── 0. 修复 WebView2Loader.dll 位置 ──────────────────
     if let Ok(exe_path) = std::env::current_exe() {
         if let Some(exe_dir) = exe_path.parent() {
@@ -465,6 +456,15 @@ pub fn run() {
                 .map(|p| p.join("MyTemple Knowledge"))
                 .unwrap_or_else(|_| PathBuf::from("."))
         });
+
+    // ── 0.1 注入 data_root + 后台预热授权缓存 ──────────────
+    // 先注入 data_root，预热线程才能读写 .hwcache 磁盘缓存；缓存命中时免跑 WMI
+    // （实测 Processor 1.6s + OS 1.1s + ipconfig 0.3s），冷启动从秒级降到微秒级。
+    // MachineGuid 校验确保缓存无法跨机克隆，机器码算法不变、已签发授权码全部继续有效。
+    crate::license::init_license(&data_root);
+    std::thread::spawn(|| {
+        crate::license::prewarm_caches();
+    });
 
     // 1) 预创建"空" AppState + RAG：字段均为 Arc<RwLock<Vec/None>>，API 可读（为空值），不会 crash
     //    init() 稍后在 splash 进度阶段填充这些字段

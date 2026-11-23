@@ -1,6 +1,6 @@
-import { createMarkdownEditor } from "/editor-core.js?v=20261121-0c3ab9c5";
-import { mathCacheKey, katexCacheGet, katexCachePut, fillMathElement, mathNearViewport, mathDeferredObserver, flushDeferredMath, setMathElementKey, ensureMathCacheCapacity, unloadMathElement } from "./modules/math-perf.js?v=20261121-0c3ab9c5";
-import { decodeMathEntities } from "./modules/math-entities.js?v=20261121-0c3ab9c5";
+import { createMarkdownEditor } from "/editor-core.js?v=20261123-1e11ee44";
+import { mathCacheKey, katexCacheGet, katexCachePut, fillMathElement, mathNearViewport, mathDeferredObserver, flushDeferredMath, setMathElementKey, ensureMathCacheCapacity, unloadMathElement } from "./modules/math-perf.js?v=20261123-1e11ee44";
+import { decodeMathEntities } from "./modules/math-entities.js?v=20261123-1e11ee44";
 import { getPaperBackgroundUrl } from "./modules/paper-texture.js";
 import { escapeHtml, displayName, displayRelativePath, splitPathRef, joinPathRef, parentPathRef, compactName, splitWorkspaceRef, plainText, headingId } from "./modules/path-utils.js";
 import { extractOutline, addCnEnSpaces } from "./modules/editor-utils.js";
@@ -58,8 +58,8 @@ const LARGE_PREVIEW_BYTES = 100 * 1024;
 const LARGE_PREVIEW_DELAY = 700;
 const CHUNKED_RENDER_BYTES = 500 * 1024;
 const CHUNK_RENDER_SLICE_BYTES = 150 * 1024;
-const GRAPH_WORKER_URL = "/graph-worker.js?v=20261121-0c3ab9c5";
-const MARKDOWN_WORKER_URL = "/markdown-worker.js?v=20261121-0c3ab9c5&assets=/vendor/";
+const GRAPH_WORKER_URL = "/graph-worker.js?v=20261123-1e11ee44";
+const MARKDOWN_WORKER_URL = "/markdown-worker.js?v=20261123-1e11ee44&assets=/vendor/";
 // Markdown 渲染缓存版本戳：解析器或 CSS 规则升级时递增，确保旧缓存不被复用。
 // 2026-08-29 v1.8.102：安装包 resources 包含 public/ 前端静态文件、端口回滚；修正其他电脑安装后 404 白屏。
 const MARKDOWN_RENDER_VERSION = "20260829-v18102-install-static-bundle-port-scan";
@@ -8278,11 +8278,11 @@ function loadKatexAsync() {
     const link = document.createElement("link");
     link.rel = "stylesheet";
     // 同源自托管：katex.min.css 以相对路径引用 fonts/*.woff2，字体已一并镜像到 public/vendor/katex/。
-    link.href = "/vendor/katex/katex.min.css?v=20261121-0c3ab9c5";
+    link.href = "/vendor/katex/katex.min.css?v=20261123-1e11ee44";
     document.head.appendChild(link);
     // 再加载 JS
     const script = document.createElement("script");
-    script.src = "/vendor/katex/katex.min.js?v=20261121-0c3ab9c5";
+    script.src = "/vendor/katex/katex.min.js?v=20261123-1e11ee44";
     script.onload = () => resolve(window.katex);
     script.onerror = () => {
       _katexLoadingPromise = null;
@@ -8464,7 +8464,7 @@ function loadMermaidAsync() {
     // 同源自托管：与云端共用 public/vendor/mermaid/mermaid.min.js（npm 固定 11.12.2）。
     // 原先指向 cdn.jsdelivr.net，国内常见线路 TLS 握手被重置，所有 Mermaid 图表会
     // 一起降级成「库加载失败」。query 缓存破坏沿用桌面端统一戳，由 npm run stamp 维护。
-    script.src = "/vendor/mermaid/mermaid.min.js?v=20261121-0c3ab9c5";
+    script.src = "/vendor/mermaid/mermaid.min.js?v=20261123-1e11ee44";
     script.onload = () => resolve(window.mermaid);
     script.onerror = () => {
       _mermaidLoadingPromise = null;
@@ -15586,11 +15586,10 @@ els.goToLicenseBtn?.addEventListener("click", () => {
 
 // 授权管理 —— localStorage 持久化 + 首屏本地缓存优先 + 后台联网确认
 const LICENSE_CACHE_KEY = "license_cache_v1";
-const LICENSE_CACHE_TTL_MS = 5 * 60 * 1000; // 5 分钟有效（同后台定时检查周期）
+const LICENSE_CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24h：开机秒开；失效由 5 分钟周期检查 + 后台二次确认兜底
 const LICENSE_NET_TIMEOUT_MS = 3000;           // 常规联网校验 3s 超时（缓存已热，正常 <100ms）
-const LICENSE_FIRST_TIMEOUT_MS = 12000;         // 首次（进程冷启动）校验超时：后端此时可能正在跑
-                                               // WMI 硬件指纹查询（实测 2~5s，慢机器更久），
-                                               // 用 3s 会把「正在算」误判成「未授权」并弹全屏授权窗。
+const LICENSE_FIRST_TIMEOUT_MS = 12000;         // 首次校验兜底超时：后端已用 .hwcache 磁盘缓存，正常 <100ms；
+                                               // 保留 12s 仅为首次运行尚未生成缓存时不误判「未授权」。
 
 function applyLicenseResultUI(result) {
   if (!result) return;
@@ -17731,17 +17730,21 @@ function showWelcomeIfNeeded() {
 async function startupLicenseCheck() {
   setSplashProgress(15, "正在初始化…");
 
-  // 首屏：本地缓存优先（skipNetwork），避免等 HTTP/网络。5 分钟内的有效缓存直接用。
+  // D: 文档树与授权校验并行发起。bootstrap 只读取本地工作区并渲染，无授权副作用；
+  //     两者并发后 splash 等待取 max(授权, 文档) 而非串行相加。
+  const bootPromise = bootstrap();
+
+  // 首屏：本地缓存优先（skipNetwork），24h TTL 内的有效缓存直接用。
   let result = await checkLicenseStatus({ skipNetwork: true });
   let usedCache = !!result.activated;
   if (!usedCache) {
-    // 缓存未命中（首次启动 / 5 分钟 TTL 过期 / 明确未授权）→ 联网校验。
-    // 首次校验放宽超时：后端此时可能正在算 WMI 硬件指纹（冷启动 2~5s，慢机器更久）。
+    // 缓存未命中（首次 / TTL 过期 / 明确未授权）→ 联网校验。
+    // 后端已用 .hwcache 磁盘缓存（MachineGuid 校验，防跨机克隆），正常 <100ms。
     result = await checkLicenseStatus({ first: true });
-    // 仍无确定结论（超时/瞬断）→ 短暂重试几次再下判断，避免把「正在算」误判成「未授权」
-    for (let i = 0; i < 6 && result && result._transient; i += 1) {
-      setSplashProgress(30 + i * 4, "正在确认授权…");
-      await new Promise((r) => setTimeout(r, 1200));
+    // C: 取消旧的 6×(1.2s 等待 + 3s 超时) 串行重试（最坏 ≈25s）。
+    //     最多一次快速重试；仍无结论则交给下方后台轮询，不再阻塞 splash。
+    if (result && result._transient) {
+      await new Promise((r) => setTimeout(r, 300));
       result = await checkLicenseStatus();
     }
   }
@@ -17749,38 +17752,33 @@ async function startupLicenseCheck() {
   setSplashProgress(55, result.activated ? "正在加载文档库…" : "等待授权…");
 
   if (result.activated) {
-    // 并行启动：bootstrap +（若用了缓存）后台联网二次确认授权
-    const bootPromise = (async () => {
-      await bootstrap();
-      clearLicenseGate();
-      setSplashProgress(85, "正在完成初始化…");
-      await Promise.resolve();
-      setSplashProgress(100, "加载完成");
-      hideSplash();
-      startPeriodicLicenseCheck();
-      // 启动后延迟检查更新（不阻塞用户操作），有新版本时提示
-      checkUpdateOnStartup();
-    })();
-
+    clearLicenseGate();
+    setSplashProgress(85, "正在完成初始化…");
+    await bootPromise; // D: 授权与文档此时都已就绪（并发等待，非串行）
+    setSplashProgress(100, "加载完成");
+    hideSplash();
+    startPeriodicLicenseCheck();
+    checkUpdateOnStartup(); // 启动后延迟检查更新，不阻塞用户操作
     if (usedCache) {
-      // fire-and-forget：联网确认结果若发现授权实际失效 → 出弹窗。不阻塞 bootstrap。
+      // fire-and-forget 后台二次确认：发现授权实际失效才出弹窗，不阻塞启动
       (async () => {
         try {
           const netResult = await checkLicenseStatus();
-          if (netResult.activated || netResult._transient) return; // 无法确认时交给周期检查
+          if (netResult.activated || netResult._transient) return;
           state.licenseValidatedAt = 0;
           showLicenseGate(netResult.error || "授权已失效，请重新授权");
-        } catch (_) { /* ignore — network issue, let periodic re-check take over */ }
+        } catch (_) { /* 网络问题交给周期检查 */ }
       })();
     }
-    await bootPromise;
   } else {
+    // 未授权：先等并行加载落地再清空，避免 bootPromise 异步覆盖空视图
+    await bootPromise;
     state.tree = [];
     state.flatFiles = [];
     renderTree([]);
-    // 重试后仍无法确认：显示「确认中」而不是「未授权」，并继续轮询直到出结论
     showLicenseGate(result && result._transient ? "授权状态确认中，请稍候…" : undefined);
     hideSplash();
+    // 后台轮询直到授权生效（不阻塞界面，用户可在门禁窗内操作）
     await new Promise((resolve) => {
       const check = setInterval(async () => {
         const r = await checkLicenseStatus();
@@ -17791,7 +17789,7 @@ async function startupLicenseCheck() {
         }
       }, 1500);
     });
-    await bootstrap();
+    await bootstrap(); // 激活成功后加载文档树
   }
 }
 

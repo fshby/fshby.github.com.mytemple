@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.17",
+    "version":  "2.3.18",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "公式实体还原修复部分公式标红；长篇公式缓存归一与屏外卸载，节点1000到312，364/364测试通过",
-    "releaseNotes":  "v2.3.17 release. See changelog for details.",
-    "releaseDate":  "2026-11-22"
+    "latestReleaseNotes":  "开机授权校验提速：硬件指纹落盘缓存(MachineGuid校验防克隆)+缓存TTL 24h+去6次串行重试+splash与校验并行，缓存命中489ms秒开，371/371测试通过",
+    "releaseNotes":  "v2.3.18 release. See changelog for details.",
+    "releaseDate":  "2026-11-23"
 }

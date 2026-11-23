@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.17</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.18</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.18">v2.3.18</a> — 开机授权校验提速（硬件指纹落盘 + 缓存 24h + splash 与校验并行）：缓存命中 489ms 秒开、WMI 0 次、一机一码不可克隆</li>
             <li><a href="#v2.3.17">v2.3.17</a> — 部分公式标红修复（HTML 实体还原）+ 长篇公式文档 A/B 优化（缓存 1229/1229、块公式节点 1000→312）</li>
             <li><a href="#v2.3.16">v2.3.16</a> — 公式渲染性能优化（KaTeX 结果缓存复用 + 视口外等高延后 + 密集文档合成层降级，功能不变）</li>
             <li><a href="#v2.3.15">v2.3.15</a> — 阅读模式版心居中与顶部留白（左右对称、行文流畅）+ 局域网手机端保存按钮可见（顶栏两行）+ 粘贴图片自动保存</li>
@@ -127,6 +128,42 @@
             <li><a href="#v1.8.93">v1.8.93</a> — 界面与体验升级 + 性能优化</li>
           </ul>
         </div>
+
+                <article class="doc-section reveal" id="v2.3.18">
+          <h3>v2.3.18 · 开机授权校验提速（489ms 秒开）</h3>
+<p>每次开机都要重新确认授权、明显拖慢启动——从代码与实测查到根因：授权码其实一直存盘，真正慢的是每次开机都要重算机器硬件指纹（WMI 实测 CPU 查询 1571ms、系统安装时间 1100ms），再叠加只有 5 分钟的前端缓存与最多 6 次串行重试（最坏约 25s），splash 还必须等这些全部结束才消失。本版四项一起收口，授权功能与一机一码安全边界完全不变。</p>
+
+          <h4>① 硬件指纹落盘缓存（根治每次重算）</h4>
+          <ul>
+            <li>首次算出的硬件指纹与系统安装时间写入 <code>data_root/.hwcache</code>，后续开机直接读盘，命中时 WMI 查询 <b>0 次</b>（实测单次 2~5s 直接省掉）。</li>
+            <li>安全核心：缓存带 <code>MachineGuid</code> 校验（注册表原生 API 读取，实测 3ms）。把 A 机器的缓存连同授权码拷到 B 机器，GUID 不匹配即缓存失效、重算 B 机真实指纹，授权绑定的是 A 机指纹 → 验证失败，<b>无法克隆授权</b>。</li>
+            <li>MachineGuid 只用于缓存校验、不进机器码算法，所有已签发授权码继续有效，无需重新授权。</li>
+          </ul>
+
+          <h4>② 前端授权缓存 TTL：5 分钟 → 24 小时</h4>
+          <ul>
+            <li>24 小时内的有效缓存首屏直接用，不再每次开机都发联网校验；失效授权仍由 5 分钟周期检查与后台二次确认兜底，不会被缓存放过。</li>
+          </ul>
+
+          <h4>③ 去掉阻塞式 6 次串行重试</h4>
+          <ul>
+            <li>取消 <code>6 × (1.2s 等待 + 3s 超时)</code> 最坏约 25s 的串行等待，改为一次 300ms 快速重试 + 后台轮询；缓存 miss 的授权校验调用从 <b>7+ 次降到 1 次</b>。</li>
+          </ul>
+
+          <h4>④ splash 与授权校验解耦</h4>
+          <ul>
+            <li>文档加载（bootstrap）在授权校验前并行发起，splash 等待取两者并发而非串行相加；未授权分支先等并行文档落地再清空，避免异步覆盖导致文档漏显。</li>
+            <li>真未授权仍照旧弹门禁窗，授权后可继续加载，功能与提示语义不变。</li>
+          </ul>
+
+          <h4>验证</h4>
+          <ul>
+            <li>真浏览器隔离实测：缓存命中启动 <b>489ms</b>；冷启动 tree@215ms / license@223ms <b>并发发起</b>；缓存 miss 调用 7+ → 1 次。</li>
+            <li>缓存安全独立对拍 <b>5/5</b>（本机命中 / 跨机拒绝 / 无缓存 / 版本不符 / 空指纹）；自动化测试 <b>371/371</b>、启动护栏真浏览器 <b>22/22</b>、cargo check 通过。</li>
+          </ul>
+
+          <p class="doc-meta">纯启动链路与授权校验优化；授权码、机器码算法、文档编辑保存、导入导出、云同步与局域网共享协议完全不变，无需迁移文档或配置。</p>
+        </article>
 
                 <article class="doc-section reveal" id="v2.3.17">
           <h3>v2.3.17 · 公式标红修复 + 长文公式开销再降</h3>

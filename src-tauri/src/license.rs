@@ -39,6 +39,106 @@ static HARDWARE_CACHE: OnceLock<String> = OnceLock::new();
 static MACHINE_CODE_CACHE: OnceLock<String> = OnceLock::new();
 static MACHINE_FINGERPRINT_CACHE: OnceLock<String> = OnceLock::new();
 static SYSTEM_REF_TIME_CACHE: OnceLock<u64> = OnceLock::new();
+static LICENSE_DATA_ROOT: OnceLock<PathBuf> = OnceLock::new();
+
+/// 进程启动时由 lib.rs 注入 data_root，供硬件指纹磁盘缓存使用。
+/// 未注入时（测试/其它入口）缓存自动禁用，回退到实时 WMI 计算。
+pub fn init_license(data_root: &Path) {
+    let _ = LICENSE_DATA_ROOT.set(data_root.to_path_buf());
+}
+
+/// 磁盘缓存格式。mg = 本机 MachineGuid 的 SHA-256，用于阻止缓存跨机复制：
+/// 把 A 机器的 .hwcache + .license 拷到 B 机器，MachineGuid 不匹配 → 缓存失效 →
+/// 重算 B 机真实指纹 → 授权码绑定的是 A 机指纹 → 验证失败，无法克隆授权。
+#[derive(Serialize, Deserialize)]
+struct HwCache {
+    v: u32,
+    mg: String,
+    hw: String,
+    srt: u64,
+    t: u64,
+}
+
+#[cfg(target_os = "windows")]
+fn machine_guid_raw() -> Option<String> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+
+    extern "system" {
+        fn RegOpenKeyExW(hkey: isize, subkey: *const u16, options: u32, sam: u32, out: *mut isize) -> i32;
+        fn RegQueryValueExW(hkey: isize, value: *const u16, reserved: *mut u32, ty: *mut u32, data: *mut u8, size: *mut u32) -> i32;
+        fn RegCloseKey(hkey: isize) -> i32;
+    }
+    fn wide(s: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(s).encode_wide().chain(Some(0)).collect()
+    }
+    const HKEY_LOCAL_MACHINE: isize = 0x8000_0002u32 as isize;
+    const KEY_READ: u32 = 0x0002_001F;
+
+    let subkey = wide("SOFTWARE\\Microsoft\\Cryptography");
+    let value = wide("MachineGuid");
+    let mut hkey: isize = 0;
+    if unsafe { RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) } != 0 {
+        return None;
+    }
+    let mut size: u32 = 0;
+    let rc = unsafe {
+        RegQueryValueExW(hkey, value.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut(), &mut size)
+    };
+    if rc != 0 || size == 0 || size > 1024 {
+        unsafe { RegCloseKey(hkey); }
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let rc = unsafe {
+        RegQueryValueExW(hkey, value.as_ptr(), std::ptr::null_mut(), std::ptr::null_mut(), buf.as_mut_ptr(), &mut size)
+    };
+    unsafe { RegCloseKey(hkey); }
+    if rc != 0 { return None; }
+    let units: Vec<u16> = buf.chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
+    let guid = OsString::from_wide(&units).to_string_lossy().trim().to_string();
+    if guid.is_empty() { None } else { Some(guid) }
+}
+
+/// 缓存校验因子：MachineGuid 哈希。读不到（非 Windows / 注册表异常）时返回 None，
+/// 缓存整体禁用，回退实时 WMI —— 宁可慢，不降低一机一码的安全边界。
+fn machine_key() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    let guid: Option<String> = machine_guid_raw();
+    #[cfg(not(target_os = "windows"))]
+    let guid: Option<String> = None;
+    let guid = guid?;
+    let mut h = Sha256::new();
+    h.update(guid.as_bytes());
+    Some(h.finalize().iter().map(|b| format!("{:02x}", b)).collect())
+}
+
+fn load_hw_cache() -> Option<HwCache> {
+    let root = LICENSE_DATA_ROOT.get()?;
+    let mg = machine_key()?;
+    let text = std::fs::read_to_string(root.join(".hwcache")).ok()?;
+    let c: HwCache = serde_json::from_str(&text).ok()?;
+    if c.v != 1 || c.mg != mg || c.hw.is_empty() { return None; }
+    Some(c)
+}
+
+fn save_hw_cache(hw: Option<&str>, srt: Option<u64>) {
+    let (Some(root), Some(mg)) = (LICENSE_DATA_ROOT.get(), machine_key()) else { return; };
+    let mut c = load_hw_cache().unwrap_or(HwCache { v: 1, mg: mg.clone(), hw: String::new(), srt: 0, t: 0 });
+    if c.mg != mg {
+        c = HwCache { v: 1, mg: mg.clone(), hw: String::new(), srt: 0, t: 0 };
+    }
+    if let Some(h) = hw { c.hw = h.to_string(); }
+    if let Some(s) = srt { c.srt = s; }
+    c.t = now_ms();
+    let text = serde_json::to_string(&c).unwrap_or_default();
+    // 临时文件 + rename，避免进程并发写坏缓存
+    let tmp = root.join(".hwcache.tmp");
+    let dst = root.join(".hwcache");
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &dst).is_ok() {
+        log::info!("[license] 硬件指纹已缓存到磁盘");
+    }
+}
 
 /// 授权验证结果
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,7 +178,24 @@ fn now_ms() -> u64 {
 
 /// 获取 Windows 平台硬件标识
 fn get_hardware_identifiers() -> String {
-    HARDWARE_CACHE.get_or_init(compute_hardware_identifiers).clone()
+    HARDWARE_CACHE
+        .get_or_init(|| {
+            // 磁盘缓存命中（MachineGuid 校验通过）→ 免跑 WMI，冷启动从 2~5s 降到微秒级
+            if let Some(c) = load_hw_cache() {
+                log::info!("[license] 使用磁盘缓存的硬件指纹");
+                return c.hw;
+            }
+            let hw = compute_hardware_identifiers();
+            save_hw_cache(Some(&hw), None);
+            hw
+        })
+        .clone()
+}
+
+/// 仅供回归测试：注入预置缓存的硬件指纹，验证磁盘缓存命中路径。
+#[cfg(test)]
+fn set_hw_cache_for_test(hw: &str) {
+    let _ = HARDWARE_CACHE.set(hw.to_string());
 }
 
 fn compute_hardware_identifiers() -> String {
@@ -234,7 +351,14 @@ fn get_system_reference_time() -> u64 {
 }
 
 fn compute_system_reference_time() -> u64 {
-    if cfg!(target_os = "windows") {
+    // 磁盘缓存命中 → 免跑 OS 安装时间 WMI（实测 ~1.1s）
+    if let Some(c) = load_hw_cache() {
+        if c.srt > 0 {
+            log::info!("[license] 使用磁盘缓存的系统参考时间");
+            return c.srt;
+        }
+    }
+    let computed = if cfg!(target_os = "windows") {
         if let Ok(output) = run_powershell(
             "(Get-CimInstance Win32_OperatingSystem).InstallDate",
             5,
@@ -242,15 +366,21 @@ fn compute_system_reference_time() -> u64 {
             let trimmed = output.trim();
             // 尝试解析 WMI 日期格式
             if let Some(ts) = parse_wmi_date(trimmed) {
-                return ts;
+                Some(ts)
+            } else if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+                Some(dt.timestamp_millis() as u64)
+            } else {
+                None
             }
-            // 尝试标准日期解析
-            if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
-                return dt.timestamp_millis() as u64;
-            }
+        } else {
+            None
         }
-    }
-    now_ms()
+    } else {
+        None
+    };
+    let resolved = computed.unwrap_or_else(now_ms);
+    save_hw_cache(None, Some(resolved));
+    resolved
 }
 
 /// 验证授权码
