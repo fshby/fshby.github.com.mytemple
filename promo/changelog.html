@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.18</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.19</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.19">v2.3.19</a> — 局域网共享输入口令后无法访问修复：访客页一个静态模块导入被 LAN 白名单拦截，导致整段脚本不执行、PIN 门无响应（口令本身正常）</li>
             <li><a href="#v2.3.18">v2.3.18</a> — 开机授权校验提速（硬件指纹落盘 + 缓存 24h + splash 与校验并行）：缓存命中 489ms 秒开、WMI 0 次、一机一码不可克隆</li>
             <li><a href="#v2.3.17">v2.3.17</a> — 部分公式标红修复（HTML 实体还原）+ 长篇公式文档 A/B 优化（缓存 1229/1229、块公式节点 1000→312）</li>
             <li><a href="#v2.3.16">v2.3.16</a> — 公式渲染性能优化（KaTeX 结果缓存复用 + 视口外等高延后 + 密集文档合成层降级，功能不变）</li>
@@ -128,6 +129,31 @@
             <li><a href="#v1.8.93">v1.8.93</a> — 界面与体验升级 + 性能优化</li>
           </ul>
         </div>
+
+                <article class="doc-section reveal" id="v2.3.19">
+          <h3>v2.3.19 · 局域网共享口令无法访问修复</h3>
+<p>有用户反馈：局域网共享输入正确口令后仍进不去。实测确认口令校验逻辑本身完全正常——问题是访客页脚本压根没加载成功。这一版精确修复，并补上一条此前从未有过的一致性回归锁，防止同类缺陷再次发生。</p>
+
+          <h4>根因：一个静态模块导入被 LAN 白名单拦截</h4>
+          <ul>
+            <li>访客页 <code>guest.js</code> 是 ES module，v2.3.17 修公式标红时新增了一行静态导入 <code>/modules/math-entities.js</code>，但这个文件不在 LAN 通道的静态白名单里——实测该请求返回 <b>401</b>（带不带 token 都一样）。</li>
+            <li>ES module 的硬规则：任一静态 import 失败，整个模块都不会执行。于是 <code>guest.js</code> 里的 PIN 门 submit 监听与启动逻辑全部没注册，输完口令点「进入」只走浏览器原生 GET 提交、页面刷新成 <code>/?</code>，口令框清空——看起来就是「进不去」，口令再正确也永远走不到校验接口。</li>
+          </ul>
+
+          <h4>修复：最小暴露面放行</h4>
+          <ul>
+            <li>在 LAN 静态白名单里<b>只精确加入 <code>modules/math-entities.js</code> 这一条</b>，不放行整个 <code>modules/</code> 目录，暴露面不扩大；服务端路径穿越校验（<code>..</code> / <code>:</code> / <code>\</code>）保持不变。三端公式解码函数仍逐字节同源。</li>
+            <li>补一致性回归锁：从消费方反推供给方，解析 <code>guest.js</code> 的全部静态 import 逐条断言命中白名单或 vendor/worker 豁免——堵住此前「白名单与 import 清单一致性从未断言」的盲区。实测删掉白名单条目时该测试立刻精确报红。</li>
+          </ul>
+
+          <h4>验证</h4>
+          <ul>
+            <li>真浏览器 A/B 对比（桩服务两态）：修复前该模块 <b>401</b>、输错口令无提示、正确口令进不去；修复后模块 <b>200</b>、零失败请求、输错口令提示「请输入 6 位数字口令」、正确口令<b>成功进入</b>。</li>
+            <li>自动化测试 <b>372/372</b>、LAN 结构测试 <b>30/30</b>、cargo check 通过。</li>
+          </ul>
+
+          <p class="doc-meta">仅修复 LAN 访客页静态资源白名单；口令机制、token 有效期、共享工作区白名单、读写权限边界与文档编辑保存流程完全不变。</p>
+        </article>
 
                 <article class="doc-section reveal" id="v2.3.18">
           <h3>v2.3.18 · 开机授权校验提速（489ms 秒开）</h3>

@@ -100,6 +100,49 @@ test("LAN: 访客静态白名单不暴露主应用与云端模块", () => {
   }
 });
 
+test("LAN: guest.js 的每个静态 import 都在访客白名单或豁免清单内", () => {
+  // 回归锁：v2.3.17 给 guest.js 加了 /modules/math-entities.js 的 import 却漏加
+  // 白名单，ES module 一处 401 → 整个 guest.js 不执行 → PIN 门表单无监听器，
+  // 用户输完口令点「进入」毫无反应。这里从「消费方」（guest.js）反推「供给方」
+  // （白名单），以后再加 import 忘记同步白名单会被这条测试直接拦下。
+  const guest = repoFile("public", "guest.js");
+  const lanRs = repoFile("src-tauri", "src", "lan.rs");
+  const handlers = repoFile("src-tauri", "src", "handlers.rs");
+
+  // 提取白名单条目
+  const listStart = lanRs.indexOf("pub const LAN_STATIC_ALLOW");
+  const listBody = lanRs.slice(listStart, lanRs.indexOf("];", listStart));
+  const allow = [...listBody.matchAll(/"([^"]+)"/g)].map((m) => m[1]);
+
+  // 提取 guest.js 的全部静态 import 路径（含斜杠的绝对路径）
+  const imports = [...guest.matchAll(/^\s*import\s+.*?\s+from\s+"([^"]+)"/gm)].map((m) => m[1]);
+  assert.ok(imports.length >= 2, "guest.js 至少有两条静态 import（editor-core + math-entities）");
+
+  // 每条 import 去掉 ?v= 查询串后，必须命中白名单，或是明确豁免的公共资产
+  for (const spec of imports) {
+    assert.ok(spec.startsWith("/"), `guest.js 的 import 应为绝对路径：${spec}`);
+    const p = spec.split("?")[0].replace(/^\//, ""); // "modules/math-entities.js"
+    const exempt = p === "markdown-worker.js" || p.startsWith("vendor/");
+    assert.ok(
+      allow.includes(p) || exempt,
+      `guest.js import 的 ${p} 未在 LAN_STATIC_ALLOW 也未豁免 —— 会导致整个 guest.js 不执行、PIN 门失效`,
+    );
+  }
+
+  // 具体锁住这次修复的目标文件，避免有人把白名单条目删掉后这条测试仍因豁免分支放过
+  assert.ok(allow.includes("modules/math-entities.js"), "白名单必须含 modules/math-entities.js");
+
+  // 供给方：lan_guard 必须按 format!("/{f}") 精确匹配白名单（子目录路径才能命中），
+  // lan_fallback 必须按 contains(&name) 放行并 join 读取子目录文件。
+  const guardStart = handlers.indexOf("pub async fn lan_guard");
+  const guard = handlers.slice(guardStart, handlers.indexOf("\n}", guardStart));
+  assert.match(guard, /format!\("\/{f}"\)/, "lan_guard 必须用 format!(\"/{f}\") 匹配白名单（否则子目录路径命不中）");
+  const fallbackStart = handlers.indexOf("async fn lan_fallback");
+  const fallback = handlers.slice(fallbackStart, handlers.indexOf("\n}", fallbackStart));
+  assert.match(fallback, /LAN_STATIC_ALLOW\.contains\(&name\)/, "lan_fallback 必须按 contains 放行白名单文件");
+  assert.match(fallback, /name\.contains\("\.\."\)/, "lan_fallback 必须保留路径穿越校验（放行子目录后仍要拦 ..）");
+});
+
 test("LAN: guest.js 不调用白名单外 API 且带 token 头", () => {
   const src = repoFile("public", "guest.js");
   assert.ok(src.includes("X-Lan-Token"), "guest.js 请求必须带 X-Lan-Token");

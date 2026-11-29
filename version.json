@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.18",
+    "version":  "2.3.19",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "开机授权校验提速：硬件指纹落盘缓存(MachineGuid校验防克隆)+缓存TTL 24h+去6次串行重试+splash与校验并行，缓存命中489ms秒开，371/371测试通过",
-    "releaseNotes":  "v2.3.18 release. See changelog for details.",
-    "releaseDate":  "2026-11-23"
+    "latestReleaseNotes":  "局域网共享口令无法访问修复：访客页静态模块导入被LAN白名单拦截导致整段脚本不执行、PIN门无响应，精确放行单文件+补一致性回归锁，372/372测试通过",
+    "releaseNotes":  "v2.3.19 release. See changelog for details.",
+    "releaseDate":  "2026-11-29"
 }
