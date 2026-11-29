@@ -283,6 +283,22 @@ test("LAN: guest.html/guest.js 有编辑/预览双视图与完整预览管线", 
   assert.match(js, /state\.readOnly[\s\S]{0,40}\?\s*"preview"/, "只读共享应默认预览视图");
 });
 
+test("LAN: 手机顶栏必须解除 styles.css 的固定高度（触摸命中保存/新建按钮回归锁）", () => {
+  const css = repoFile("public", "guest.css");
+  // v2.3.15 手机两行布局只加 flex-wrap，未解除 styles.css .topbar 的
+  // height/max-height:58px + overflow:hidden + sticky，第二行按钮溢出顶栏被
+  // .layout 与工具栏盖住。鼠标 page.click 绕过命中测试看似正常，真机触摸
+  // 点到工具栏按钮 → 保存/新建/图片全失效。这里锁定解除约束的契约。
+  const mq = css.indexOf("@media (max-width: 720px)");
+  assert.ok(mq > 0, "必须存在 720px 手机媒体查询");
+  const block = css.slice(mq, css.indexOf("\n}", mq));
+  assert.match(block, /flex-wrap:\s*wrap/, "顶栏必须换行成两行");
+  assert.match(block, /\.topbar\s*\{[\s\S]*?max-height:\s*none/, "手机顶栏必须覆盖 styles.css 的 max-height:58px，否则第二行溢出");
+  assert.match(block, /\.topbar\s*\{[\s\S]*?height:\s*auto/, "手机顶栏必须 height:auto 按内容撑高");
+  assert.match(block, /\.topbar\s*\{[\s\S]*?overflow:\s*visible/, "手机顶栏必须 overflow:visible，不能裁掉第二行");
+  assert.match(block, /\.topbar\s*>\s*\*\s*\{\s*max-height:\s*none/, "顶栏子元素也必须解除 styles.css 的 max-height:100%");
+});
+
 test("LAN: guest.css 侧栏折叠在所有宽度生效（「目录不能隐藏」回归锁）", () => {
   const css = repoFile("public", "guest.css");
   const collapsedIdx = css.indexOf(".sidebar.collapsed");

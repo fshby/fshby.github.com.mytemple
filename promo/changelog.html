@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.19</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.20</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.20">v2.3.20</a> — 手机端局域网共享保存/图片上传修复：顶栏固定 58px 挡住第二行按钮、真机触摸误中工具栏 → 解除固定高度 + 命中测试验收（保存/上传实测 200）</li>
             <li><a href="#v2.3.19">v2.3.19</a> — 局域网共享输入口令后无法访问修复：访客页一个静态模块导入被 LAN 白名单拦截，导致整段脚本不执行、PIN 门无响应（口令本身正常）</li>
             <li><a href="#v2.3.18">v2.3.18</a> — 开机授权校验提速（硬件指纹落盘 + 缓存 24h + splash 与校验并行）：缓存命中 489ms 秒开、WMI 0 次、一机一码不可克隆</li>
             <li><a href="#v2.3.17">v2.3.17</a> — 部分公式标红修复（HTML 实体还原）+ 长篇公式文档 A/B 优化（缓存 1229/1229、块公式节点 1000→312）</li>
@@ -129,6 +130,32 @@
             <li><a href="#v1.8.93">v1.8.93</a> — 界面与体验升级 + 性能优化</li>
           </ul>
         </div>
+
+                <article class="doc-section reveal" id="v2.3.20">
+          <h3>v2.3.20 · 手机端局域网共享保存与图片上传修复</h3>
+<p>有用户反馈：手机访问局域网共享，输入口令进入后点「保存」或上传图片没反应。这次实测定位到根因既不是网络也不是跨源策略，而是手机顶栏的几何把按钮挡住了——并且此前的自动化测试一直误判通过。</p>
+
+          <h4>根因：顶栏被钉死 58px，第二行按钮溢出后被工具栏盖住</h4>
+          <ul>
+            <li>访客页同时加载 <code>styles.css</code> 与 <code>guest.css</code>。前者把 <code>.topbar</code> 钉死为 <code>height / max-height:58px</code> + <code>overflow:hidden</code> + sticky / z-index:50。</li>
+            <li>v2.3.15 为了让手机上放得下，只给顶栏加了 <code>flex-wrap:wrap</code> 变成两行，但没解除上述限制——第二行的「搜索 / 新建 / 保存」（y≈60~94px）溢出到顶栏外，被紧随其后的正文区与工具栏盖住。<code>elementFromPoint(保存按钮中心)</code> 实测命中的是工具栏按钮。</li>
+            <li>为什么没被发现：验收脚本用 <code>page.click("#saveBtn")</code>，Puppeteer 直接对元素派发点击、<b>绕过命中测试</b>，所以「按钮可见可点」一路误判通过；真机触摸走命中测试，点到的是工具栏，保存与图片上传自然全部失效。</li>
+          </ul>
+
+          <h4>修复：解除固定高度 + 命中测试验收</h4>
+          <ul>
+            <li>手机媒体查询里显式覆盖：<code>.topbar{flex:0 0 auto; height:auto; min-height:58px; max-height:none; overflow:visible}</code>，子元素同步解除 <code>max-height</code>。顶栏按两行内容撑高到约 103px，正文区顺延，保存 / 新建 / 搜索恢复可触摸；桌面端单行布局不变。</li>
+            <li>新增两条回归锁：结构测试锁定「720px 媒体查询必须解除 height/max-height/overflow」，真机验收改用 <code>elementFromPoint</code> 命中断言 + <code>page.touchscreen.tap</code>，不再用会绕过命中测试的 <code>page.click</code>。</li>
+          </ul>
+
+          <h4>实测（真实局域网 + 真机触摸）</h4>
+          <ul>
+            <li>修复前：保存按钮中心命中工具栏按钮、触摸零 API 请求；修复后：中心命中 <code>#saveBtn</code>、触摸保存 <b>200</b>、触摸图片选择→资产上传 <b>200</b> + 自动保存 <b>200</b>。</li>
+            <li>自动化测试 <b>373/373</b>；桌面端 1280px 视口不回归。</li>
+          </ul>
+
+          <p class="doc-meta">仅调整手机端访客页顶栏布局与验收方式；口令鉴权、只读/可编辑权限、文档保存接口与桌面端界面完全不变。</p>
+        </article>
 
                 <article class="doc-section reveal" id="v2.3.19">
           <h3>v2.3.19 · 局域网共享口令无法访问修复</h3>

@@ -488,7 +488,21 @@ html, body {
   /* 顶栏单行在手机上放不下，新建/保存会被挤出视口右缘（保存不可见 → 粘贴的
      图片引用存不了盘，预览即死链）。改为两行：上行 ☰+标题+视图+目录，
      下行 搜索(拉伸)+新建+保存；spacer 变成 100% 宽度的强制换行点。 */
-  .topbar { flex-wrap: wrap; row-gap: 8px; }
+  /* ⚠️ styles.css 的 .topbar 把顶栏钉死 height/max-height:58px + overflow:hidden
+     + sticky/z-index:50。只加 flex-wrap 时第二行按钮（y≈60~94）会溢出到顶栏外，
+     被紧随其后的 .layout 与工具栏盖住：鼠标 page.click 绕过命中测试看似正常，
+     真机触摸却命中工具栏按钮 → 保存/新建/图片全失效。这里显式解除固定高度，
+     让顶栏按两行内容撑高、layout 顺延。 */
+  .topbar {
+    flex-wrap: wrap;
+    row-gap: 8px;
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 58px;
+    max-height: none;
+    overflow: visible;
+  }
+  .topbar > * { max-height: none; }
   .topbar .tb-btn,
   .topbar .view-toggle,
   .topbar .ro-badge { flex-shrink: 0; }

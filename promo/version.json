@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.19",
+    "version":  "2.3.20",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "局域网共享口令无法访问修复：访客页静态模块导入被LAN白名单拦截导致整段脚本不执行、PIN门无响应，精确放行单文件+补一致性回归锁，372/372测试通过",
-    "releaseNotes":  "v2.3.19 release. See changelog for details.",
+    "latestReleaseNotes":  "手机端局域网共享保存/图片上传修复：顶栏固定58px挡住第二行按钮、真机触摸误中工具栏，解除固定高度+命中测试验收，实测保存/上传全200，373/373测试通过",
+    "releaseNotes":  "v2.3.20 release. See changelog for details.",
     "releaseDate":  "2026-11-29"
 }

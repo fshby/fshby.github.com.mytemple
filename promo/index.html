@@ -25,7 +25,7 @@
         <a href="#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.19</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.20</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -33,7 +33,7 @@
     <main id="top">
       <section class="hero section-wrap" aria-labelledby="hero-title">
         <div class="hero-copy reveal">
-          <p class="eyebrow"><span class="status-dot"></span> 本地 Markdown 工作区 <em>v2.3.19 桌面版</em></p>
+          <p class="eyebrow"><span class="status-dot"></span> 本地 Markdown 工作区 <em>v2.3.20 桌面版</em></p>
           <h1 id="hero-title">本地 Markdown 知识库与编辑器</h1>
           <p class="hero-lede">围绕本地 Markdown 文件提供阅读、编辑、目录、图谱、检索、主题与多工作区管理。</p>
           <div class="hero-actions">
@@ -277,7 +277,7 @@
         </div>
         <div class="download-block reveal">
           <div class="download-primary">
-            <span class="download-badge">当前稳定版 v2.3.19</span>
+            <span class="download-badge">当前稳定版 v2.3.20</span>
             <p>独立窗口截图标注、录屏、OCR 文字识别、知识图谱、主题、增量索引、绘图编辑器、代码语法高亮、JSON 格式化预览、版本自更新与可选 AI 辅助功能。</p>
             <a class="button button-primary" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载安装包</a>
             <a class="button button-soft" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Cloud_1.1.3.apk" download>下载 Android 版 (APK v1.1.3)</a>
@@ -285,12 +285,12 @@
           <div class="download-secondary">
             <h3>最近更新</h3>
             <ul class="update-list">
+              <li><span class="ver">v2.3.20</span> 手机端局域网共享保存/图片上传修复 — 手机访问共享页点「保存」或上传图片无反应，根因既不是网络也不是跨源策略：<b>顶栏被 styles.css 钉死 58px 高 + overflow:hidden</b>，v2.3.15 的手机两行布局只加了换行、第二行按钮（保存/新建/搜索）溢出顶栏后被工具栏盖住 —— 鼠标自动化测试用 <code>page.click</code> 绕过命中测试一路误判通过，真机触摸实际点到工具栏。<b>修复</b>：手机媒体查询解除固定高度（<code>height:auto / max-height:none / overflow:visible</code>），顶栏按两行内容撑高、正文顺延，保存按钮真正可触摸；验收同步改用 <code>elementFromPoint</code> 命中断言 + 真机 <code>touchscreen.tap</code>，不再用会绕过命中测试的 page.click。真机实测：修复前保存中心命中工具栏、触摸零请求；修复后命中保存按钮、触摸保存 <b>200</b>、选图上传 <b>200</b> + 自动保存 <b>200</b>。自动化测试 <b>373/373</b>。</li>
               <li><span class="ver">v2.3.19</span> 局域网共享口令无法访问修复 — 输入正确口令后仍进不去，根因不是口令校验而是<b>访客页脚本压根没加载成功</b>：v2.3.17 给 <code>guest.js</code> 新增的静态导入 <code>/modules/math-entities.js</code> 不在 LAN 白名单里（实测 <b>401</b>），ES module 任一 import 失败整段脚本都不执行，PIN 门没注册提交监听 → 点「进入」只走原生表单提交、页面刷新成 <code>/?</code>、口令框清空。<b>精确修复</b>：白名单只加入这一条文件、不放行整个 <code>modules/</code> 目录、路径穿越校验不变；并补一致性回归锁（解析 <code>guest.js</code> 全部 import 逐条断言命中白名单），删掉条目即报红。真浏览器 A/B 实测：修复前模块 401、正确口令进不去；修复后模块 200、零失败请求、正确口令成功进入。自动化测试 <b>372/372</b>、LAN 结构 30/30。</li>
               <li><span class="ver">v2.3.18</span> 开机授权校验提速 — 每次开机「正在确认授权」拖慢启动，根因是每次都要重算机器硬件指纹（WMI 实测 CPU 查询 1571ms、系统安装时间 1100ms）+ 5 分钟短缓存 + 最多 6 次串行重试（最坏约 25s），且 splash 必须干等。<b>①硬件指纹落盘</b>：首次算出的指纹写入 <code>.hwcache</code>，后续开机直接读盘、命中时 WMI <b>0 次</b>；缓存带 <code>MachineGuid</code> 校验（注册表读取 3ms），跨机复制即失效，<b>一机一码无法克隆</b>、已签发授权码继续有效。<b>②缓存 TTL</b> 5 分钟 → 24 小时，失效授权仍由周期检查兜底。<b>③去掉 6 次串行重试</b>（最坏 25s）改为一次快速重试 + 后台轮询，缓存 miss 调用 7+ → 1 次。<b>④splash 与授权解耦</b>：文档加载与校验并行、等待取并发而非串行，未授权仍弹门禁、功能不变。实测：缓存命中 <b>489ms 秒开</b>、冷启动 tree@215ms / license@223ms 并发；自动化测试 <b>371/371</b>、启动护栏 <b>22/22</b>、缓存安全对拍 5/5。</li>
               <li><span class="ver">v2.3.17</span> 公式标红修复 + 长文公式开销再降 — <b>① 部分公式不再标红</b>：含 <code>&gt;</code> / <code>&lt;</code> 的公式被 HTML 实体污染后交给 KaTeX 会变成红色源码，现在只在公式入参处还原实体，正文与代码块不动，五端同一规则、PDF 导出仍一比一；<b>② 缓存升级</b>：键归一 ASCII 空白，容量按文档公式数只升不降（上限 2000），1229 条公式实测缓存 <b>1229/1229</b>（旧上限淘汰 829 条）；<b>③ 块公式屏外卸载</b>：观察器双向工作，离开视口换等高占位、回来恢复真实 DOM，复制打印与导出仍强制补齐。实测：200 条块公式节点 <b>1000 → 312</b>，截图公式错误节点 3→0；自动化测试 364/364、启动护栏 22/22、性能预算 9/9（输入 P95 5.7ms、帧 5.9ms）。</li>
               <li><span class="ver">v2.3.16</span> 公式渲染性能优化 — <b>①KaTeX 结果缓存复用</b>：按「公式源码 + 行内/块级」缓存渲染 HTML 与实测高度，双栏输入时不再把整篇公式反复排版；<b>②视口外等高延后</b>：屏幕外的块级公式先用上次实测高度占位（行号同步不变），滚到附近提前补回，复制与打印前强制补齐保证内容不缺；<b>③密集文档合成层降级</b>：单文档 16 个以上公式时自动关掉预览毛玻璃与滚动常驻缓存，切回普通文档自动恢复。实测：60 个公式全量重建 <b>149.6ms → 31.1ms</b>、预览 DOM 节点 <b>12600 → 1629</b>、占位高度误差 &lt;1.5px；自动化测试 354/354、公式回归 12/12、性能预算 9/9，编辑保存与复制打印行为完全不变。</li>
               <li><span class="ver">v2.3.15</span> 阅读模式版心居中 + 局域网手机端保存修复 — <b>① 阅读模式版心真正居中</b>：正文此前钉死固定左边距，屏幕越宽右侧留白越大、左侧却贴着纸卡边——改为自动边距居中（左右留白始终对称）+ 顶部 22px 呼吸留白与纸卡对齐，行文流畅有美感；版心宽度、字号、行高、目录位置全部不动，只修几何。<b>② 手机访问局域网共享页保存按钮回归可见</b>：顶栏单行不换行，~430px 屏幕上「搜索 / 新建 / 保存」被整体挤出视口右缘——保存点不到，粘贴上传的图片引用就存不了盘，预览刷新后全是死链；≤720px 改为两行布局（上行 ☰+标题+视图+目录，下行 搜索拉伸+新建+保存），桌面端仍单行不变。<b>③ 粘贴图片后自动保存</b>：图片上传成功、引用插入后自动保存一次文档（带并发互斥与冲突条机制，多图只存一次），即使没找着保存按钮，图片引用也立即落盘、预览马上显示。同时官网界面预览新增「云端协同与分享」区块（云端同步 / 临时链接分享 / 局域网协同 / 多格式导出 四张场景大图）。实测：自动化测试 349/349、访客页真浏览器 44/44、新增手机视口回归 9/9（430px 保存可见且可点击、粘贴图→上传→自动保存全链路、1280px 桌面不回归）。</li>
-              <li><span class="ver">v2.3.14</span> 云端分享链接修复 + 阅读模式排版优化 — <b>① 云端与分享链接恢复可用</b>：托管平台 11 月升级后所有旧链接必须带访问参数，否则一律 403「链接不完整」——本版让桌面端生成的分享链接自动带参（接收方直接可开）、「打开云端工作台」直达、手机「添加到主屏幕」的 manifest 403 一并修复，并加了 7 处全链路一致性回归锁；云端文档与资产经实测完好无损。<b>② 宽表格不再把内容裁出边界</b>：真浏览器实测窄窗口下表格把滚动容器撑出 +144px 整页横滚（文字左缘被裁半截），根因是 <code>min-width:620px</code> 在 CSS 里优先级高于 <code>max-width:100%</code>，改为 <code>min(620px,100%)</code> 后三档视口溢出全部归零，超宽内容退化为表格内部滚动。<b>③ 文档纸卡真正可见</b>：实测纸面渐变透明度仅 4.7%、58% 处全透明，肉眼等于没有背景板——改为实底色 + 空间色晕 + 清晰边框（透明度 → 100%），版心宽度、字号、行高一个没动。实测：自动化测试 349/349、体验层真浏览器 15/15（新增无横向溢出与纸卡可见度两条几何回归锁）、云端线上零 JS 错误零失败请求。</li>
             </ul>
             <p class="download-links">
               <a href="privacy.html">隐私声明</a> ·
