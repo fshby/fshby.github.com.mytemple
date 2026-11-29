@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.20",
+    "version":  "2.3.21",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "手机端局域网共享保存/图片上传修复：顶栏固定58px挡住第二行按钮、真机触摸误中工具栏，解除固定高度+命中测试验收，实测保存/上传全200，373/373测试通过",
-    "releaseNotes":  "v2.3.20 release. See changelog for details.",
+    "latestReleaseNotes":  "手机端局域网共享打开文档正文被浮层盖住修复：侧栏+标题目录双层浮层打开文档后自动收起，编辑器196px→430px全宽，374/374测试通过",
+    "releaseNotes":  "v2.3.21 release. See changelog for details.",
     "releaseDate":  "2026-11-29"
 }

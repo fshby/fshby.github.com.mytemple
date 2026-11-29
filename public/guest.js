@@ -8,8 +8,8 @@
 //       自测量塌缩防护）→ hljs 代码高亮 → 图片/视频经 /source/<wsId>/… 资产端点。
 // 所有请求带 X-Lan-Token 头；无任何 Tauri / 云端依赖、无任何外链。
 
-import { createMarkdownEditor } from "/editor-core.js?v=20261129-40a9ea86";
-import { decodeMathEntities } from "/modules/math-entities.js?v=20261129-40a9ea86";
+import { createMarkdownEditor } from "/editor-core.js?v=20261129-a949f660";
+import { decodeMathEntities } from "/modules/math-entities.js?v=20261129-a949f660";
 
 const TOKEN_KEY = "mt-lan-token";
 // 第三方库缓存戳：与桌面端同源自托管（public/vendor），戳由 npm run stamp 统一维护
@@ -343,6 +343,15 @@ async function openDoc(docPath, wsId) {
     if (els.readerScroll) els.readerScroll.scrollTop = 0;
     hideConflict();
     if (state.view !== "edit") renderPreview();
+    // 手机端侧栏与标题目录都是浮层（≤720px：sidebar 260px / z-index 20，
+    // toc-panel 220px / z-index 6），文档打开后必须一起收起，否则正文被盖住
+    // 只剩右侧窄缝、看起来就是「文档被隐藏」。用 DOM class / 不持久化收起，
+    // 避免把手机上的临时收起同步成同一 origin 下桌面宽度的持久状态；
+    // 用户点 ☰ / 「目录」仍可随时重新展开。
+    if (window.innerWidth <= 720) {
+      if (!els.sidebar.classList.contains("collapsed")) els.sidebar.classList.add("collapsed");
+      if (state.tocOpen) setTocOpen(false, { persist: false });
+    }
   } catch (err) {
     if (err.message !== "需要访问口令") toast(`打开文档失败：${err.message}`);
   }

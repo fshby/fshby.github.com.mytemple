@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.20</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.21</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.21">v2.3.21</a> — 手机端打开文档正文被浮层盖住修复：侧栏+标题目录双层浮层打开文档后自动收起，编辑器 196px→430px 全宽</li>
             <li><a href="#v2.3.20">v2.3.20</a> — 手机端局域网共享保存/图片上传修复：顶栏固定 58px 挡住第二行按钮、真机触摸误中工具栏 → 解除固定高度 + 命中测试验收（保存/上传实测 200）</li>
             <li><a href="#v2.3.19">v2.3.19</a> — 局域网共享输入口令后无法访问修复：访客页一个静态模块导入被 LAN 白名单拦截，导致整段脚本不执行、PIN 门无响应（口令本身正常）</li>
             <li><a href="#v2.3.18">v2.3.18</a> — 开机授权校验提速（硬件指纹落盘 + 缓存 24h + splash 与校验并行）：缓存命中 489ms 秒开、WMI 0 次、一机一码不可克隆</li>
@@ -130,6 +131,32 @@
             <li><a href="#v1.8.93">v1.8.93</a> — 界面与体验升级 + 性能优化</li>
           </ul>
         </div>
+
+                <article class="doc-section reveal" id="v2.3.21">
+          <h3>v2.3.21 · 手机端打开文档正文被浮层盖住修复</h3>
+<p>有用户反馈：手机访问局域网共享、点开第一个文档后，正文只剩右侧一条窄缝，看起来像「文档没打开」。实测确认是手机端两层浮层叠加遮挡，本版让打开文档时自动收起浮层，正文恢复全宽可见。</p>
+
+          <h4>根因：侧栏 + 标题目录两层浮层默认展开、打开文档后不收起</h4>
+          <ul>
+            <li>手机宽度（≤720px）下，<code>.sidebar</code>（260px / z-index 20）与 <code>.toc-panel</code>（220px / z-index 6）都是 <code>position:absolute</code> 浮层。</li>
+            <li>两者默认展开，而文档打开成功后从不收起——430px 屏上侧栏先盖住 260px，目录再压上 220px，编辑器被挤到仅剩 196px，正文看起来像「被隐藏」。</li>
+            <li>用户截图里目录被侧栏压在下面看不到，但侧栏一旦收起它就露出来，所以只收起侧栏还不够，必须两层一起处理。</li>
+          </ul>
+
+          <h4>修复：打开文档后自动收起浮层，桌面端不变</h4>
+          <ul>
+            <li><code>openDoc</code> 成功分支里，仅手机宽度下自动收起侧栏与标题目录；只改 DOM class、不写 localStorage，避免把手机上的临时收起同步成同一 origin 下桌面宽度的持久状态。</li>
+            <li>点 ☰ /「目录」仍可随时重新展开；桌面端侧栏与目录是常驻列，行为完全不变。新增回归锁：锁定窄屏收起契约与两层浮层的 CSS 前提。</li>
+          </ul>
+
+          <h4>实测（真浏览器 430px 手机视口）</h4>
+          <ul>
+            <li>修复前：编辑器宽 <b>196px</b>、正文左侧命中侧栏 <code>tree</code>；修复后：侧栏与目录均收起、编辑器 <b>430px 全宽</b>、正文左侧命中 <code>cm-content</code>、文档标题正确、零 JS 错误。</li>
+            <li>自动化测试 <b>374/374</b>。</li>
+          </ul>
+
+          <p class="doc-meta">仅调整手机端打开文档时的浮层收起行为；口令鉴权、读写权限、文档保存、桌面端布局与云端分享完全不变。</p>
+        </article>
 
                 <article class="doc-section reveal" id="v2.3.20">
           <h3>v2.3.20 · 手机端局域网共享保存与图片上传修复</h3>

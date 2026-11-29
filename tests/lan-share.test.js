@@ -299,6 +299,26 @@ test("LAN: 手机顶栏必须解除 styles.css 的固定高度（触摸命中保
   assert.match(block, /\.topbar\s*>\s*\*\s*\{\s*max-height:\s*none/, "顶栏子元素也必须解除 styles.css 的 max-height:100%");
 });
 
+test("LAN: 手机端打开文档后必须自动收起浮层侧栏与标题目录（正文被盖住回归锁）", () => {
+  const js = repoFile("public", "guest.js");
+  // 手机侧栏 position:absolute / z-index:20 / 260px（占 430px 屏 60%），
+  // 标题目录 220px / z-index:6 浮层；点文档后若不一起收起，正文只剩右侧窄缝、
+  // 看起来像「文档被隐藏」。锁定 openDoc 成功分支的窄屏收起契约：
+  // 只改 DOM class / 不持久化，桌面常驻布局不回归。
+  const fn = js.indexOf("async function openDoc(");
+  assert.ok(fn > 0, "必须存在 openDoc 函数");
+  const body = js.slice(fn, js.indexOf("\n}", fn));
+  assert.match(body, /innerWidth\s*<=\s*720/, "openDoc 必须只在手机宽度收起浮层（桌面常驻不回归）");
+  assert.match(body, /sidebar\.classList\.add\("collapsed"\)/, "必须真的收起侧栏 class");
+  assert.match(body, /setTocOpen\(false,\s*\{\s*persist:\s*false\s*\}\)/, "标题目录浮层也必须收起且不持久化");
+  assert.doesNotMatch(body, /localStorage\.setItem\(\s*["']guestSidebar["']/, "不得把手机临时收起写成桌面持久状态");
+  const css = repoFile("public", "guest.css");
+  const mq = css.indexOf("@media (max-width: 720px)");
+  const block = css.slice(mq, css.indexOf("\n}", mq));
+  assert.match(block, /\.sidebar\s*\{[^}]*position:\s*absolute/, "手机侧栏必须是浮层（否则收起逻辑的前提不成立）");
+  assert.match(block, /\.toc-panel\s*\{[^}]*position:\s*absolute/, "手机标题目录必须是浮层");
+});
+
 test("LAN: guest.css 侧栏折叠在所有宽度生效（「目录不能隐藏」回归锁）", () => {
   const css = repoFile("public", "guest.css");
   const collapsedIdx = css.indexOf(".sidebar.collapsed");
