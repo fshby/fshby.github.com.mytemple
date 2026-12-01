@@ -38,10 +38,13 @@ pub const LAN_STATIC_ALLOW: &[&str] = &[
     "guest.css",
     "guest.js",
     "editor-core.js",
-    // 访客页 guest.js 的静态 import：公式实体还原函数。ES module 任一 import
-    // 404/401 会让整个 guest.js 不执行（PIN 门表单无监听器）→ 必须随白名单放行。
-    // 只放行这一个精确文件，不放行整个 modules/ 目录，暴露面不扩大。
+    // 访客页 guest.js 的静态 import：公式实体还原 + 编辑器缩进工具。
+    // ES module 任一 import 404/401 会让整个 guest.js 不执行（PIN 门表单无监听器）
+    // → 必须随白名单放行；editor-utils.js 还依赖 path-utils.js，须一并放行。
+    // 只放行这三个精确文件，不放行整个 modules/ 目录，暴露面不扩大。
     "modules/math-entities.js",
+    "modules/editor-utils.js",
+    "modules/path-utils.js",
     "styles.css",
     "logo.png",
     "logo.webp",

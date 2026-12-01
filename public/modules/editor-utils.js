@@ -75,3 +75,47 @@ export function addCnEnSpaces(text) {
   result = result.replace(/([（《【])\s+([\u4e00-\u9fa5])/g, "$1$2");
   return result;
 }
+
+export function outdentAtCursor(editor) {
+  const value = editor.value;
+  const start = editor.selectionStart ?? value.length;
+  const end = editor.selectionEnd ?? start;
+  const lineStart = value.lastIndexOf("\n", start - 1) + 1;
+  let lineEnd = value.indexOf("\n", end);
+  if (lineEnd === -1) lineEnd = value.length;
+  // 选区恰好结束在行首时，不把下一行算进来
+  if (end > start && value[end - 1] === "\n") lineEnd = end - 1;
+  const lines = value.slice(lineStart, lineEnd).split("\n");
+  let removed = 0;
+  const nextLines = lines.map((line) => {
+    const match = /^( {1,4}|\t)/.exec(line);
+    if (!match) return line;
+    removed += match[0].length;
+    return line.slice(match[0].length);
+  });
+  if (!removed) return true; // 行首无缩进：吞掉按键、不改文档（与主流编辑器一致）
+  const nextBlock = nextLines.join("\n");
+  // 原位置 → 新位置映射：逐行累计删除量，选区两端都跟随各自所在的行。
+  const mapPos = (pos) => {
+    if (pos > lineEnd) return pos - removed;
+    let oldAcc = lineStart;
+    let newAcc = lineStart;
+    for (let i = 0; i < lines.length; i += 1) {
+      const oldLen = lines[i].length;
+      const newLen = nextLines[i].length;
+      // 行首删除发生在光标之前：同位置必须减去本行已删字符数，否则光标停在原偏移。
+      if (pos <= oldAcc + oldLen) {
+        return newAcc + Math.max(0, pos - oldAcc - (oldLen - newLen));
+      }
+      oldAcc += oldLen + 1;
+      newAcc += newLen + 1;
+    }
+    return lineStart + nextBlock.length;
+  };
+  const nextStart = mapPos(start);
+  const nextEnd = end === start ? nextStart : mapPos(end);
+  editor.setRangeText(nextBlock, lineStart, lineEnd, "select");
+  editor.setSelectionRange(nextStart, nextEnd);
+  editor.dispatchEvent(new Event("input", { bubbles: true }));
+  return true;
+}

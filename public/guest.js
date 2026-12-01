@@ -8,8 +8,9 @@
 //       自测量塌缩防护）→ hljs 代码高亮 → 图片/视频经 /source/<wsId>/… 资产端点。
 // 所有请求带 X-Lan-Token 头；无任何 Tauri / 云端依赖、无任何外链。
 
-import { createMarkdownEditor } from "/editor-core.js?v=20261129-a949f660";
-import { decodeMathEntities } from "/modules/math-entities.js?v=20261129-a949f660";
+import { createMarkdownEditor } from "/editor-core.js?v=20261201-37335010";
+import { decodeMathEntities } from "/modules/math-entities.js?v=20261201-37335010";
+import { outdentAtCursor } from "/modules/editor-utils.js?v=20261201-37335010";
 
 const TOKEN_KEY = "mt-lan-token";
 // 第三方库缓存戳：与桌面端同源自托管（public/vendor），戳由 npm run stamp 统一维护
@@ -1130,6 +1131,20 @@ function wireCursorJump() {
   els.editorHost.addEventListener("mouseup", () => scheduleCursorJump(140));
   // 方向键翻页等导航键也跟随（输入打字不触发，避免打断预览位置）
   els.editorHost.addEventListener("keydown", (e) => {
+    // 与桌面端编辑模式一致：Tab 插入 4 空格，Shift+Tab 反缩进；
+    // 两条路径都走 CM6 兼容层，docChanged 会派发 input → 预览照常同步。
+    if (e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!state.editor) return;
+      if (e.shiftKey) {
+        outdentAtCursor(state.editor);
+      } else {
+        state.editor.setRangeText("    ", state.editor.selectionStart, state.editor.selectionEnd, "end");
+      }
+      schedulePreview(true);
+      return;
+    }
     if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key)) {
       scheduleCursorJump(160);
     }

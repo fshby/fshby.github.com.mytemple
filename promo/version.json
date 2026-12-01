@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.21",
+    "version":  "2.3.22",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "手机端局域网共享打开文档正文被浮层盖住修复：侧栏+标题目录双层浮层打开文档后自动收起，编辑器196px→430px全宽，374/374测试通过",
-    "releaseNotes":  "v2.3.21 release. See changelog for details.",
-    "releaseDate":  "2026-11-29"
+    "latestReleaseNotes":  "编辑模式 Shift+Tab 反缩进修复：桌面主程序与局域网访客页同步支持，行首最多退4空格或1个Tab、多行选区逐行退一级，普通Tab行为不变，381/381测试通过",
+    "releaseNotes":  "v2.3.22 release. See changelog for details.",
+    "releaseDate":  "2026-12-01"
 }

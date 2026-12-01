@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.21</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.22</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.22">v2.3.22</a> — 编辑模式 Shift+Tab 反缩进修复：桌面主程序与局域网访客页同步支持，普通 Tab 行为不变</li>
             <li><a href="#v2.3.21">v2.3.21</a> — 手机端打开文档正文被浮层盖住修复：侧栏+标题目录双层浮层打开文档后自动收起，编辑器 196px→430px 全宽</li>
             <li><a href="#v2.3.20">v2.3.20</a> — 手机端局域网共享保存/图片上传修复：顶栏固定 58px 挡住第二行按钮、真机触摸误中工具栏 → 解除固定高度 + 命中测试验收（保存/上传实测 200）</li>
             <li><a href="#v2.3.19">v2.3.19</a> — 局域网共享输入口令后无法访问修复：访客页一个静态模块导入被 LAN 白名单拦截，导致整段脚本不执行、PIN 门无响应（口令本身正常）</li>
@@ -131,6 +132,33 @@
             <li><a href="#v1.8.93">v1.8.93</a> — 界面与体验升级 + 性能优化</li>
           </ul>
         </div>
+
+                <article class="doc-section reveal" id="v2.3.22">
+          <h3>v2.3.22 · 编辑模式 Shift+Tab 反缩进修复</h3>
+<p>有用户反馈：编辑模式下按 Tab 能缩进，但 <b>Shift+Tab 不能反向缩进</b>——表现出来是继续往右加空格，无法把整段文字退回上一级。本版补齐反缩进，桌面主程序与局域网访客页行为一致。</p>
+
+          <h4>根因：Tab 捕获层没有区分 shiftKey</h4>
+          <ul>
+            <li><code>app.js</code> 的 keydown 分支只判断 <code>event.key === "Tab"</code>，未按 <code>shiftKey</code> 区分，Shift+Tab 同样执行 <code>insertAtCursor("    ")</code>。</li>
+            <li>CodeMirror 6 侧没有注册 <code>indentWithTab</code>，Tab 完全由这一处捕获层接管，所以浏览器默认反缩进也不会发生。</li>
+          </ul>
+
+          <h4>修复：共享一份反缩进实现，两端同步接线</h4>
+          <ul>
+            <li>新增 <code>outdentAtCursor(editor)</code>，放在 <code>public/modules/editor-utils.js</code>；行首最多退 4 空格或 1 个 Tab，不足则删实际空白；多行选区逐行退一级，光标与选区两端按本行删除量映射跟随。</li>
+            <li>桌面端 Tab 分支加一行 <code>if (event.shiftKey) return outdentAtCursor(els.editor)</code>；LAN 访客页编辑器键盘处理接入同一函数，没有第二份缩进规则。</li>
+            <li>触发 <code>input</code> 事件，自动保存与预览同步链路照常工作；行首无缩进时吞掉按键、不改文档（主流编辑器惯例）。普通 Tab 插入 4 空格的原有行为完全不变。</li>
+            <li>LAN 访客静态白名单精确放行 <code>editor-utils.js</code> 及其依赖的 <code>path-utils.js</code>——避免 ES module import 401 导致整个 guest.js 不执行、PIN 门失效；没有放开整个 modules/ 目录。</li>
+          </ul>
+
+          <h4>实测</h4>
+          <ul>
+            <li>抽取真实函数 + 真浏览器 textarea：<b>14/14</b>；LAN 桩服务 + PIN 登录 + 真实键盘事件：<b>4/4</b>。</li>
+            <li>新增 <code>tests/editor-tab.test.js</code>（行为断言 + 两端 keydown 接线 + 白名单断言），全量自动化测试 <b>381/381</b>。</li>
+          </ul>
+
+          <p class="doc-meta">仅调整编辑模式 Tab/Shift+Tab 的缩进行为；口令鉴权、读写权限、文档保存、公式渲染、云端分享与桌面端其他快捷键完全不变。</p>
+        </article>
 
                 <article class="doc-section reveal" id="v2.3.21">
           <h3>v2.3.21 · 手机端打开文档正文被浮层盖住修复</h3>
