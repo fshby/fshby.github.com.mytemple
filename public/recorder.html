@@ -166,6 +166,45 @@ let frameImg = null;
 let timerInterval = null;
 let elapsed = 0;
 let bgImg = null;
+let pendingFrame = null;
+let decodingFrame = false;
+let streamTrack = null;
+let manualFramePump = null;
+
+// base64(JPEG) → ImageBitmap，逐帧串行解码后画到输出 canvas。
+// 用 createImageBitmap 而非 Image.src：解码 promise 独占一帧，不会被后续帧打断。
+async function drainFrame() {
+  while (pendingFrame && recording && outCtx) {
+    const b64 = pendingFrame;
+    pendingFrame = null;
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }));
+      if (!recording || !outCtx) { bitmap.close(); break; }
+      if (bitmap.width <= outCanvas.width + 2 && bitmap.height <= outCanvas.height + 2) {
+        outCtx.drawImage(bitmap, 0, 0, outCanvas.width, outCanvas.height);
+      } else if (region) {
+        const sx = Math.round(region.x * dpr);
+        const sy = Math.round(region.y * dpr);
+        const sw = Math.max(1, Math.round(region.w * dpr));
+        const sh = Math.max(1, Math.round(region.h * dpr));
+        outCtx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, outCanvas.width, outCanvas.height);
+      }
+      bitmap.close();
+      if (streamTrack?.requestFrame) streamTrack.requestFrame();
+    } catch (err) {
+      console.warn('[recorder] 帧解码失败，跳过该帧:', err);
+    }
+  }
+  decodingFrame = false;
+  // 解码期间若又到了新帧，立刻再排一轮（drainFrame 内 while 已覆盖，这里是竞态兜底）
+  if (pendingFrame && recording && !decodingFrame) {
+    decodingFrame = true;
+    drainFrame();
+  }
+}
 
 function getInvoke() {
   if (window.__TAURI__?.core?.invoke) return window.__TAURI__.core.invoke;
@@ -224,26 +263,20 @@ function closeRecorderWindow() {
 function init() {
   // 监听原生录屏帧（如果 IPC 可用）
   if (window.__TAURI__?.event) {
+    // 逐帧用 createImageBitmap 解码：旧实现复用单个 Image 对象反复覆写 src，
+    // 新帧在旧 onload 完成前到达会取消旧回调 → drawImage 不执行 → captureStream 停帧（静帧）。
+    // 这里用「串行 + 最新帧优先」：同一时刻只解一帧，解码中的帧到达直接覆盖 pending，
+    // 解码完成后立刻取最新 pending 继续，既无竞态也不积压。
     window.__TAURI__.event.listen('native-record-frame', (e) => {
       if (!recording) return;
-      const dataUrl = e?.payload?.dataUrl;
-      if (!dataUrl) return;
-      frameImg.onload = () => {
-        if (!recording || !outCtx) return;
-        const fw = frameImg.naturalWidth, fh = frameImg.naturalHeight;
-        if (fw <= outCanvas.width + 2 && fh <= outCanvas.height + 2) {
-          // 后端已按选区裁剪（默认路径，jpeg）或选区即全屏：帧本身就是输出画面，直接铺满
-          outCtx.drawImage(frameImg, 0, 0, outCanvas.width, outCanvas.height);
-        } else {
-          // 兜底：后端未收到选区（退化整帧）时，按选区从全屏帧里裁剪
-          const sx = Math.round(region.x * dpr);
-          const sy = Math.round(region.y * dpr);
-          const sw = Math.max(1, Math.round(region.w * dpr));
-          const sh = Math.max(1, Math.round(region.h * dpr));
-          outCtx.drawImage(frameImg, sx, sy, sw, sh, 0, 0, outCanvas.width, outCanvas.height);
-        }
-      };
-      frameImg.src = dataUrl;
+      const payload = e?.payload || {};
+      const b64 = payload.base64 || (typeof payload.dataUrl === 'string'
+        ? payload.dataUrl.replace(/^data:[^;]*;base64,/, '') : '');
+      if (!b64) return;
+      pendingFrame = b64;
+      if (decodingFrame) return;
+      decodingFrame = true;
+      drainFrame();
     });
     // 监听后端停止录制请求（Alt+M 热键触发）
     window.__TAURI__.event.listen('recorder-stop-request', () => {
@@ -491,7 +524,8 @@ async function startRecording() {
       video.muted = true;
       await video.play();
       // 用 getDisplayMedia 的帧
-      const destStream = outCanvas.captureStream(30);
+      const destStream = outCanvas.captureStream(0);
+      streamTrack = destStream.getVideoTracks()[0] || null;
       const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
         ? 'video/webm;codecs=vp8' : 'video/webm';
       recorder = new MediaRecorder(destStream, { mimeType, videoBitsPerSecond: 4_000_000 });
@@ -512,6 +546,10 @@ async function startRecording() {
       };
       renderLoop();
       showRecordingHint();
+      // getDisplayMedia 降级路径没有 native-record-frame 事件，需按 rAF 手动推帧
+      manualFramePump = setInterval(() => {
+        if (recording && streamTrack?.requestFrame) streamTrack.requestFrame();
+      }, 33);
       return;
     } catch (err) {
       cleanupAndClose();
@@ -519,8 +557,11 @@ async function startRecording() {
     }
   }
 
-  // 原生录屏模式：使用 canvas.captureStream + MediaRecorder
-  const destStream = outCanvas.captureStream(30);
+  // 原生录屏模式：captureStream(0) + 每帧手动 requestFrame。
+  // 自动推帧依赖 WebView2 对 1px canvas 的合成提交，历史上多次停帧；
+  // 手动推帧不依赖合成可见性，每解一帧就明确推一帧，彻底杜绝静帧。
+  const destStream = outCanvas.captureStream(0);
+  streamTrack = destStream.getVideoTracks()[0] || null;
   const mimeType = MediaRecorder.isTypeSupported('video/webm;codecs=vp8')
     ? 'video/webm;codecs=vp8'
     : (MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : '');
@@ -573,6 +614,9 @@ async function stopRecording(cancel) {
   recording = false;
 
   if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+  if (manualFramePump) { clearInterval(manualFramePump); manualFramePump = null; }
+  pendingFrame = null;
+  streamTrack = null;
   const hint = document.getElementById('recordingHint');
   if (hint) hint.remove();
 
@@ -745,6 +789,10 @@ function cleanupAndClose() {
   // 完整重置所有前端状态，防止下次复用窗口时残留
   recording = false;
   if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+  if (manualFramePump) { clearInterval(manualFramePump); manualFramePump = null; }
+  pendingFrame = null;
+  decodingFrame = false;
+  streamTrack = null;
   // 停止 MediaRecorder（如果正在运行）
   if (recorder && recorder.state !== 'inactive') {
     try { recorder.stop(); } catch(_) {}
@@ -795,6 +843,10 @@ window.__mtRecorderReset = function () {
   try {
     recording = false;
     if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+    if (manualFramePump) { clearInterval(manualFramePump); manualFramePump = null; }
+    pendingFrame = null;
+    decodingFrame = false;
+    streamTrack = null;
     if (recorder && recorder.state !== 'inactive') { try { recorder.stop(); } catch (_) {} }
     recorder = null;
     chunks = [];

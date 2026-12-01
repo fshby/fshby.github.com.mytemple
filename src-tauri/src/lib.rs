@@ -6,6 +6,7 @@
 pub mod agent_policy;
 pub mod app;
 pub mod converter;
+pub mod cursor_overlay;
 pub mod doc_views;
 pub mod frontmatter;
 

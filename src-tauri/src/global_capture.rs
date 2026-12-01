@@ -19,6 +19,10 @@ struct RecordState {
     frame_rx: Receiver<xcap::Frame>,
 }
 
+/// 录制显示器的虚拟桌面原点（xcap 帧坐标需减去它才能与 GetCursorInfo 的屏幕坐标对齐）。
+static RECORD_ORIGIN_X: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+static RECORD_ORIGIN_Y: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
+
 static RECORD_STATE: std::sync::OnceLock<Mutex<Option<RecordState>>> = std::sync::OnceLock::new();
 
 fn record_state() -> &'static Mutex<Option<RecordState>> {
@@ -419,8 +423,8 @@ pub fn trigger_screenshot(app: AppHandle) {
         }
     };
 
-    let b64 = base64_encode(&png_bytes);
-    let _data_url = format!("data:image/png;base64,{}", b64);
+    // 注意：不要在这里把整张 PNG 编码成 data URL —— 前端走文件通道读取，
+    // 旧的 base64/format! 纯属浪费（全屏 PNG 可达 10MB+，编码一次几十 ms）。
 
     // 写入临时文件（避免通过 IPC 传递多 MB base64 字符串，WebView2 可能静默丢弃）
     let temp_path = std::env::temp_dir().join(format!("mt_screenshot_{}.png", std::process::id()));
@@ -472,7 +476,7 @@ pub fn precreate_windows(app: &AppHandle, port: u16) {
 
     // 预创建截图窗口
     if app.get_webview_window("screenshot").is_none() {
-        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20260928-v2", port);
+        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20261201-v1", port);
         if let Ok(url_parsed) = url::Url::parse(&url) {
             match tauri::WebviewWindowBuilder::new(
                 app,
@@ -510,7 +514,7 @@ pub fn precreate_windows(app: &AppHandle, port: u16) {
 
     // 预创建录屏窗口
     if app.get_webview_window("recorder").is_none() {
-        let url = format!("http://127.0.0.1:{}/recorder.html?v=20261009-v1", port);
+        let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v1", port);
         if let Ok(url_parsed) = url::Url::parse(&url) {
             match tauri::WebviewWindowBuilder::new(
                 app,
@@ -1058,7 +1062,7 @@ fn prepare_recorder_window(app: &AppHandle) {
         }
         _ => (1920.0, 1080.0),
     };
-    let url = format!("http://127.0.0.1:{}/recorder.html?v=20261009-v1", port);
+    let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v1", port);
     let url_parsed = match url::Url::parse(&url) {
         Ok(u) => u,
         Err(e) => {
@@ -1310,6 +1314,11 @@ pub fn start_native_record(app: AppHandle) -> Result<(), String> {
             }
         };
 
+        // 记录显示器原点：xcap 帧从 (0,0) 开始，而 GetCursorInfo 返回虚拟桌面坐标。
+        // 光标叠加时会用 (ptScreenPos - origin) 换算成帧内坐标。
+        RECORD_ORIGIN_X.store(monitor.x().unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+        RECORD_ORIGIN_Y.store(monitor.y().unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
+
         match monitor.video_recorder() {
             Ok((recorder, frame_rx)) => {
                 match recorder.start() {
@@ -1390,9 +1399,12 @@ fn stream_frames_to_frontend(app: AppHandle) {
         };
 
         if let Some(frame) = frame {
-            // 帧率节流：太密则跳过（DXGI 可能推送大量相同帧）
+            // 帧率节流：太密则跳过（DXGI 可能推送大量相同帧）。
+            // 必须 sleep 而不是 continue 忙等：DXGI 帧队列常满，裸 continue 会让此线程
+            // 100% 吃满一个核，反过来拖慢编码与前端渲染。
             let now = std::time::Instant::now();
             if now - last_emit < min_interval {
+                std::thread::sleep(std::time::Duration::from_millis(2));
                 continue;
             }
             last_emit = now;
@@ -1403,12 +1415,17 @@ fn stream_frames_to_frontend(app: AppHandle) {
             match encode_region_jpeg(&frame.raw, w, h) {
                 Ok((jpeg, out_w, out_h)) => {
                     let b64 = base64_encode(&jpeg);
-                    // 优先发送到录屏窗口，如果不存在则全局 emit（兼容主窗口降级）
+                    // base64 原串：recorder.html 用 atob→Blob→createImageBitmap 逐帧解码，
+                    // 避免旧版单 Image 反复覆写 src 的 onload 竞态。
+                    // dataUrl 字段保留给 app.js 主窗口降级路径（它仍读 payload.dataUrl）；
+                    // 两者共用同一份 b64，仅多一个字符串前缀，不额外编码一次。
+                    let data_url = format!("data:image/jpeg;base64,{}", b64);
                     let _ = app.emit_to(
                         "recorder",
                         "native-record-frame",
                         serde_json::json!({
-                            "dataUrl": format!("data:image/jpeg;base64,{}", b64),
+                            "dataUrl": data_url,
+                            "base64": b64,
                             "width": out_w,
                             "height": out_h,
                         }),
@@ -1506,26 +1523,33 @@ fn encode_region_jpeg(raw: &[u8], frame_w: u32, frame_h: u32) -> Result<(Vec<u8>
         None => (0, 0, frame_w, frame_h),
     };
 
+    // 逐行拷贝选区到可变缓冲（拷贝量 = 选区大小，不是全屏 14MB）。
+    // 之后在 cropped 上叠加鼠标光标，再编码 JPEG。
+    let row_bytes = (w * 4) as usize;
+    let mut cropped: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
+    for row in 0..h {
+        let start = (((y + row) as usize) * (frame_w as usize) + x as usize) * 4;
+        cropped.extend_from_slice(&raw[start..start + row_bytes]);
+    }
+
+    // xcap 的 Windows 后端不捕获光标（官方限制），用 Win32 读当前光标形状，
+    // 按热点换算到帧坐标、再减去选区偏移，得到 cropped 内的局部坐标后合成。
+    if let Some(cursor) = crate::cursor_overlay::capture_cursor(
+        RECORD_ORIGIN_X.load(std::sync::atomic::Ordering::Relaxed),
+        RECORD_ORIGIN_Y.load(std::sync::atomic::Ordering::Relaxed),
+    ) {
+        crate::cursor_overlay::blend_in_place(
+            &mut cropped, w, h, &cursor,
+            cursor.left - x as i32, cursor.top - y as i32,
+        );
+    }
+
     let mut out: Vec<u8> = Vec::with_capacity((w * h / 2) as usize + 1024);
     {
         let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 80);
-        if x == 0 && y == 0 && w == frame_w && h == frame_h {
-            // 整帧直通，避免无谓拷贝
-            encoder
-                .write_image(raw, frame_w, frame_h, image::ExtendedColorType::Rgba8)
-                .map_err(|e| format!("JPEG 编码失败: {}", e))?;
-        } else {
-            // 逐行拷贝选区（避免整帧 clone 带来的 14MB+ 内存搬运）
-            let row_bytes = (w * 4) as usize;
-            let mut cropped: Vec<u8> = Vec::with_capacity((w * h * 4) as usize);
-            for row in 0..h {
-                let start = (((y + row) as usize) * frame_w as usize + x as usize) * 4;
-                cropped.extend_from_slice(&raw[start..start + row_bytes]);
-            }
-            encoder
-                .write_image(&cropped, w, h, image::ExtendedColorType::Rgba8)
-                .map_err(|e| format!("JPEG 编码失败: {}", e))?;
-        }
+        encoder
+            .write_image(&cropped, w, h, image::ExtendedColorType::Rgba8)
+            .map_err(|e| format!("JPEG 编码失败: {}", e))?;
     }
     Ok((out, w, h))
 }

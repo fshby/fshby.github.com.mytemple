@@ -329,8 +329,9 @@ async function loadAndShow() {
     const img = new Image();
     img.onload = () => {
       log('截图背景图已加载: ' + img.naturalWidth + 'x' + img.naturalHeight);
+      // 复用这个已解码的 Image 作为 bgImg 和 overlay 背景（全屏 PNG 只解码一次）；
       // startScreenshot 内部会在冻结帧真正合成到页面后再发 ready
-      startScreenshot(url, img.naturalWidth, img.naturalHeight);
+      startScreenshot(url, img.naturalWidth, img.naturalHeight, img);
     };
     img.onerror = () => {
       log('Image.onload 失败');
@@ -469,7 +470,7 @@ function initWithPlaceholder() {
   startScreenshot(dataUrl, window.innerWidth, window.innerHeight);
 }
 
-function startScreenshot(imgSrc, imgWidth, imgHeight) {
+function startScreenshot(imgSrc, imgWidth, imgHeight, decodedImg) {
   const tip = document.getElementById('loadingTip');
   if (tip) tip.style.display = 'none';
 
@@ -477,26 +478,36 @@ function startScreenshot(imgSrc, imgWidth, imgHeight) {
   bgImgWidth = imgWidth;
   bgImgHeight = imgHeight;
 
-  bgImg = new Image();
-  bgImg.onload = async () => {
+  // 全屏 PNG 只解码一次：loadAndShow 里已解码的 Image 直接复用，
+  // 同时作为 overlay 背景节点，避免「探测 Image + bgImg + 背景 <img>」三份解码位图。
+  const onBgReady = async () => {
     // 计算物理像素到 CSS 像素的缩放比
     const cssW = window.innerWidth;
     const cssH = window.innerHeight;
-    scaleX = bgImg.width / cssW;
-    scaleY = bgImg.height / cssH;
-    log('截图加载成功: 物理尺寸=' + bgImg.width + 'x' + bgImg.height + ' CSS尺寸=' + cssW + 'x' + cssH + ' 缩放比=' + scaleX + 'x' + scaleY);
+    scaleX = bgImg.naturalWidth / cssW;
+    scaleY = bgImg.naturalHeight / cssH;
+    log('截图加载成功: 物理尺寸=' + bgImg.naturalWidth + 'x' + bgImg.naturalHeight + ' CSS尺寸=' + cssW + 'x' + cssH + ' 缩放比=' + scaleX + 'x' + scaleY);
     createOverlay();
     startRegionSelection();
     // 冻结帧已经画进页面后再通知后端显示窗口（无感截图的关键：显示即冻结帧）
     await waitOverlayPainted();
     signalReady();
   };
-  bgImg.onerror = (e) => {
+  const onBgError = (e) => {
     log('截图加载失败: ' + imgSrc);
     showLoadingTip('截图加载失败，正在关闭...');
     setTimeout(() => closeWindow(), 1500);
   };
-  bgImg.src = imgSrc;
+  if (decodedImg && decodedImg.complete && decodedImg.naturalWidth > 0) {
+    bgImg = decodedImg;
+    onBgReady().catch(() => {});
+  } else {
+    // initWithPlaceholder 等无预解码 Image 的调用方仍走原路径
+    bgImg = new Image();
+    bgImg.onload = onBgReady;
+    bgImg.onerror = onBgError;
+    bgImg.src = imgSrc;
+  }
 }
 
 function createOverlay() {
@@ -504,11 +515,17 @@ function createOverlay() {
   overlay.id = 'screenshotOverlay';
   overlay.className = 'capture-overlay';
   overlay.innerHTML = `
-    <img class="capture-fullscreen-bg" src="${bgImg.src}" alt="" />
     <canvas class="capture-canvas"></canvas>
     <div class="capture-hint">拖拽框选区域 · ESC 取消</div>
     <div class="capture-tooltip" style="display:none"></div>
   `;
+  // 复用已解码的 bgImg 作为背景节点（而非新建 <img src> 再解码一遍全屏 PNG）。
+  // 用 insertBefore 放到 canvas 之下，保持原 z 序（背景在底，canvas 在上）。
+  bgImg.className = 'capture-fullscreen-bg';
+  bgImg.alt = '';
+  bgImg.removeAttribute('width');
+  bgImg.removeAttribute('height');
+  overlay.insertBefore(bgImg, overlay.firstChild);
   document.body.appendChild(overlay);
 
   canvas = overlay.querySelector('.capture-canvas');

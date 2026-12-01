@@ -1,6 +1,6 @@
 [package]
 name = "mytemple-server"
-version = "2.3.22"
+version = "2.3.23"
 edition = "2021"
 description = "MyTemple Knowledge - Rust 原生后端 (Phase 5 纯原生架构)"
 
@@ -102,7 +102,7 @@ mimalloc = { version = "0.1", default-features = false }
 # 否则 ICoreWebView2Controller 类型不一致编译不过；windows 0.61 与 webview2-com-sys 0.38.2 同源。
 [target."cfg(windows)".dependencies]
 webview2-com = "0.38"
-windows = { version = "0.61", default-features = false, features = ["Win32_Foundation"] }
+windows = { version = "0.61", default-features = false, features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }

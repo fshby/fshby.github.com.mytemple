@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.22</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.23</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.23">v2.3.23</a> — 截图/录屏体验修复：截图提速、录屏动态画面与鼠标光标捕获</li>
             <li><a href="#v2.3.22">v2.3.22</a> — 编辑模式 Shift+Tab 反缩进修复：桌面主程序与局域网访客页同步支持，普通 Tab 行为不变</li>
             <li><a href="#v2.3.21">v2.3.21</a> — 手机端打开文档正文被浮层盖住修复：侧栏+标题目录双层浮层打开文档后自动收起，编辑器 196px→430px 全宽</li>
             <li><a href="#v2.3.20">v2.3.20</a> — 手机端局域网共享保存/图片上传修复：顶栏固定 58px 挡住第二行按钮、真机触摸误中工具栏 → 解除固定高度 + 命中测试验收（保存/上传实测 200）</li>
@@ -132,6 +133,38 @@
             <li><a href="#v1.8.93">v1.8.93</a> — 界面与体验升级 + 性能优化</li>
           </ul>
         </div>
+
+                <article class="doc-section reveal" id="v2.3.23">
+          <h3>v2.3.23 · 截图与录屏体验修复</h3>
+<p>有两个使用反馈：截图时会有<b>短暂停滞</b>，不够无感；录屏<b>只捕获静帧画面</b>，既没有动态画面变化也没有鼠标运动。本版逐项定位根因并修复。</p>
+
+          <h4>一、截图短暂停滞：串行链路里的两段纯浪费</h4>
+          <ul>
+            <li>Rust 端把整张全屏 PNG（可达 14MB）做 base64 编码拼成 <code>_data_url</code>，但该变量从未被使用——白编码一遍再丢弃。</li>
+            <li>前端把同一张 PNG 解码三次：探测用 <code>new Image()</code>、<code>startScreenshot</code> 再 new 一次、overlay 背景又用 <code>&lt;img src&gt;</code> 一次。</li>
+            <li><b>修复</b>：删除无用 base64 编码；首次解码得到的 Image 直接复用为 <code>bgImg</code> 并作为 overlay 背景节点，解码 3 次降为 1 次；缩放比改用 <code>naturalWidth/Height</code>。防「先露桌面再跳回」的冻结帧就绪时序保持不变。</li>
+          </ul>
+
+          <h4>二、录屏只有静帧：单 Image 复用竞态</h4>
+          <ul>
+            <li>帧流对同一个 <code>frameImg</code> 反复覆写 <code>src</code>，新帧在旧帧 <code>onload</code> 完成前到达会取消旧回调，<code>drawImage</code> 不执行、输出 canvas 不更新，<code>captureStream</code> 随之停帧。</li>
+            <li><b>修复</b>：改用 <code>createImageBitmap</code> + <code>pendingFrame/decodingFrame</code> 串行解码，新帧只覆盖待处理帧、不并行抢跑；输出流改为 <code>captureStream(0)</code> + 每帧 <code>requestFrame()</code> 手动推帧，不再依赖 WebView2 对 1px canvas 的合成提交；后端节流的 <code>continue</code> 加 <code>sleep(2ms)</code> 消除忙等。</li>
+          </ul>
+
+          <h4>三、录屏没有鼠标：xcap 源码层确定不捕获光标</h4>
+          <ul>
+            <li>xcap 官方明确 Windows duplication 不包含光标，其 WGC 后端也把 <code>SetIsCursorCaptureEnabled</code> 写死为 <code>false</code>——升级版本或启用 <code>wgc</code> feature 都拿不到鼠标。</li>
+            <li><b>修复</b>：新增 <code>cursor_overlay.rs</code>，用 Win32 <code>GetCursorInfo</code>/<code>GetIconInfo</code>/<code>GetDIBits</code> 读取当前光标位图，按热点换算到帧内坐标，在 JPEG 编码前叠加到选区画面。静态截图链路不走这里，仍为无光标的原始画面。</li>
+          </ul>
+
+          <h4>实测</h4>
+          <ul>
+            <li><code>cargo check --release</code> 通过；新增 <code>tests/capture-quality.test.js</code> 7 条回归锁；全量自动化测试 <b>388/388</b>。</li>
+            <li>真浏览器验收 <b>6/6</b>：截图页只解码 1 次、帧位图可逐帧解码并释放。</li>
+          </ul>
+
+          <p class="doc-meta">本次只调整截图/录屏的捕获与渲染链路；文档读写、公式渲染、云端分享、局域网共享与快捷键等既有功能完全不变。录屏的动态画面与鼠标效果需安装新版后实机确认。</p>
+        </article>
 
                 <article class="doc-section reveal" id="v2.3.22">
           <h3>v2.3.22 · 编辑模式 Shift+Tab 反缩进修复</h3>

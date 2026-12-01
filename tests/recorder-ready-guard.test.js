@@ -197,5 +197,5 @@ test("录屏页缓存版本已随内容变更递增（预创建窗口不吃 ?_t=
   assert.ok(versions.length >= 2, "预创建与兜底两处 URL 都应带版本参数");
   const uniq = [...new Set(versions.map((v) => v.split("=")[1]))];
   assert.equal(uniq.length, 1, "两处版本号必须一致");
-  assert.equal(uniq[0], "20261009-v1", "改了 recorder.html 就必须递增缓存版本");
+  assert.equal(uniq[0], "20261201-v1", "改了 recorder.html 就必须递增缓存版本");
 });
