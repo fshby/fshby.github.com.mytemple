@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.23",
+    "version":  "2.3.25",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "截图/录屏体验修复：截图去掉无用base64编码并把PNG解码3次降为1次；录屏改用createImageBitmap串行解码+captureStream(0)手动推帧解决静帧；新增Win32 GetCursorInfo自绘光标叠加解决录屏无鼠标。388/388测试通过",
-    "releaseNotes":  "v2.3.23 release. See changelog for details.",
-    "releaseDate":  "2026-12-01"
+    "latestReleaseNotes":  "截图保存按钮可选目录并能打开文件夹；序号大小可调；序号后可跟随文字输入。",
+    "releaseNotes":  "v2.3.25 release. See changelog for details.",
+    "releaseDate":  "2026-12-04"
 }

@@ -533,6 +533,10 @@ async function startRecording() {
       recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
       recorder.start(100);
       recording = true;
+      // 降级路径同样必须设点击穿透（历史遗漏：走 getDisplayMedia 时窗口挡住鼠标，
+      // 用户点不动被录软件 → 屏幕静止 → 录出来是静态页面）。
+      // 降级路径的帧靠 rAF + setInterval 推送，隐藏窗口会被节流，因此这里只穿透、不隐藏。
+      try { await invoke('recorder_set_ignore_cursor', { ignore: true }); } catch (_) {}
       // 渲染循环
       const renderLoop = () => {
         if (!recording) return;
@@ -572,12 +576,24 @@ async function startRecording() {
   recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
   recorder.start(100);
   recording = true;
-  // 录屏中：窗口设为点击穿透，不阻挡用户操作屏幕
-  try { invoke('recorder_set_ignore_cursor', { ignore: true }).catch(() => {}); } catch (_) {}
-  showRecordingHint();
+  // 进入捕获模式（后端递归执行：全屏置顶窗口隐藏 + 鼠标穿透）。
+  // 关键：必须 await 并确认成功——旧的 fire-and-forget 一旦失败，窗口会继续吃掉
+  // 所有鼠标点击（无法操作软件）并被 xcap 抓进画面（录出来是静态页面）。
+  // 若 IPC 失败则退回旧的「仅穿透」，至少保证鼠标能点到下面的软件。
+  let captureModeOk = false;
+  try {
+    await invoke('recorder_enter_capture_mode');
+    captureModeOk = true;
+  } catch (e) {
+    console.warn('[recorder] 进入捕获模式失败，退回仅穿透:', e?.message || e);
+    try { invoke('recorder_set_ignore_cursor', { ignore: true }).catch(() => {}); } catch (_) {}
+  }
+  showRecordingHint(captureModeOk);
 }
 
-function showRecordingHint() {
+function showRecordingHint(captureModeOk) {
+  // 捕获模式下整个窗口已隐藏，提示条本就不可见；保留创建逻辑是为了兼容
+  // 降级路径（窗口可见）仍能提示 Alt+M 停止。
   const hint = document.createElement('div');
   hint.className = 'recording-hint';
   hint.id = 'recordingHint';
@@ -672,8 +688,11 @@ async function stopRecording(cancel) {
 
 // 弹出保存对话框：让用户选择文件名和保存目录
 async function showSaveDialog(blob, base64) {
-  // 恢复鼠标捕获（保存对话框需要交互）
-  try { invoke('recorder_set_ignore_cursor', { ignore: false }).catch(() => {}); } catch (_) {}
+  // 退出捕获模式：把隐藏的窗口显示回来并恢复鼠标，否则保存对话框无处可点。
+  // 先尝试新命令，失败则退回旧的「仅恢复鼠标」（兼容旧后端）。
+  try { await invoke('recorder_exit_capture_mode'); } catch (_) {
+    try { invoke('recorder_set_ignore_cursor', { ignore: false }).catch(() => {}); } catch (_) {}
+  }
 
   document.body.innerHTML = '';
 

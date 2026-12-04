@@ -4266,6 +4266,8 @@ async fn recorder_result_http(Json(req): Json<RecorderResultRequest>) -> impl In
 struct ScreenshotResultRequest {
     image: String,
     action: String,
+    #[serde(default)]
+    save_dir: Option<String>,
 }
 
 async fn screenshot_result_http(Json(req): Json<ScreenshotResultRequest>) -> impl IntoResponse {
@@ -4277,7 +4279,7 @@ async fn screenshot_result_http(Json(req): Json<ScreenshotResultRequest>) -> imp
     crate::global_capture::close_screenshot_window(&app_handle);
     let app_clone = app_handle.clone();
     tokio::task::spawn_blocking(move || {
-        let _ = crate::global_capture::handle_screenshot_result(&app_clone, req.image, req.action);
+        let _ = crate::global_capture::handle_screenshot_result(&app_clone, req.image, req.action, req.save_dir);
     });
     raw_json(serde_json::json!({ "ok": true }))
 }

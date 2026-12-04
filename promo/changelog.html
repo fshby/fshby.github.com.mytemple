@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.23</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.25</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,8 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.25">v2.3.25</a> — 截图标注三处修复：保存可选目录、序号大小可调、序号后可跟随文字输入</li>
+            <li><a href="#v2.3.24">v2.3.24</a> — 截图保存改为弹目录选择、对号复制剪贴板；录屏首轮修复（WDA 抓屏隐身，不再 hide 窗口）</li>
             <li><a href="#v2.3.23">v2.3.23</a> — 截图/录屏体验修复：截图提速、录屏动态画面与鼠标光标捕获</li>
             <li><a href="#v2.3.22">v2.3.22</a> — 编辑模式 Shift+Tab 反缩进修复：桌面主程序与局域网访客页同步支持，普通 Tab 行为不变</li>
             <li><a href="#v2.3.21">v2.3.21</a> — 手机端打开文档正文被浮层盖住修复：侧栏+标题目录双层浮层打开文档后自动收起，编辑器 196px→430px 全宽</li>
@@ -133,6 +135,53 @@
             <li><a href="#v1.8.93">v1.8.93</a> — 界面与体验升级 + 性能优化</li>
           </ul>
         </div>
+
+                <article class="doc-section reveal" id="v2.3.25">
+          <h3>v2.3.25 · 截图标注三处修复</h3>
+<p>本版修复截图标注中三个不可用点：保存按钮点了没反应、序号大小不能调、序号后不能跟随文字输入。</p>
+
+          <h4>一、💾 保存必须先弹目录选择</h4>
+          <ul>
+            <li>此前点保存直接静默落盘，用户不知道存到哪；改为先弹原生目录选择框（<code>screenshot_browse_folder</code>）。</li>
+            <li>截图窗口全屏置顶会挡住原生对话框，造成「点了没反应」：弹框前 <code>set_always_on_top(false)</code> + <code>minimize()</code>，选完 <code>unminimize()</code> + <code>set_focus()</code> 并恢复置顶。</li>
+            <li>目录经 IPC 与 HTTP <code>/api/browse-folder</code> 两路回传，各带 4s 超时兜底；缓存戳同步递增 <code>20261201-v3</code>，避免预创建窗口吃旧版页面。</li>
+          </ul>
+
+          <h4>二、序号大小跟随当前字号</h4>
+          <ul>
+            <li>标签圆半径由固定值改为 <code>Math.max(10, Math.round(currentFontSize * 0.9))</code>，字号变大序号同步变大；序号与后续文字共用 <code>currentFontSize</code> 绘制。</li>
+          </ul>
+
+          <h4>三、序号后可跟随文字输入</h4>
+          <ul>
+            <li>标注落下后弹出文字输入框，内容存入 <code>text</code> 字段；<code>drawTag()</code> 在圆右侧 <code>x+r+5</code> 处 <code>fillText</code>，序号与文字一并渲染到导出图。</li>
+          </ul>
+
+          <h4>实测</h4>
+          <ul>
+            <li>自动化测试 <b>393/393</b>（含缓存戳递增回归锁）。</li>
+          </ul>
+
+          <p class="doc-meta">本次只改截图标注的交互与绘制；文档读写、公式渲染、云端分享、局域网共享与录制既有功能不变。</p>
+        </article>
+
+                <article class="doc-section reveal" id="v2.3.24">
+          <h3>v2.3.24 · 截图保存交互与录屏首轮修复</h3>
+<p>调整截图工具栏语义：💾 保存改为选目录、✓ 确认改为复制剪贴板；并修复录屏时无法点击操作软件的问题。</p>
+
+          <h4>一、工具栏语义调整</h4>
+          <ul>
+            <li>💾 保存：弹出原生文件夹选择框，截图落盘到用户选定目录；✓ 确认：把截图复制到系统剪贴板，便于直接粘贴到聊天/文档。</li>
+          </ul>
+
+          <h4>二、录屏首轮修复</h4>
+          <ul>
+            <li>旧实现录制开始就 <code>hide()</code> 窗口 + 鼠标穿透，WebView2 挂起且 DWM 残留旧画面，用户既点不到软件、录出来还是静态图。</li>
+            <li>改为不隐藏窗口，用 <code>SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)</code> 让抓屏排除录制窗口自身，用户可正常点击操作下方软件。</li>
+          </ul>
+
+          <p class="doc-meta">本次只调整截图/录屏交互链路；文档读写、公式渲染、云端分享与局域网共享功能不变。</p>
+        </article>
 
                 <article class="doc-section reveal" id="v2.3.23">
           <h3>v2.3.23 · 截图与录屏体验修复</h3>

@@ -563,6 +563,7 @@ pub fn run() {
             tauri_cmd::screenshot_window_ready,
             tauri_cmd::screenshot_get_file,
             tauri_cmd::screenshot_result,
+            tauri_cmd::screenshot_browse_folder,
             tauri_cmd::screenshot_ocr,
             tauri_cmd::screenshot_window_close,
             // ── 录屏窗口 IPC（独立无边框透明全屏窗口） ──
@@ -570,6 +571,8 @@ pub fn run() {
             tauri_cmd::recorder_result,
             tauri_cmd::recorder_window_close,
             tauri_cmd::recorder_set_ignore_cursor,
+            tauri_cmd::recorder_enter_capture_mode,
+            tauri_cmd::recorder_exit_capture_mode,
             tauri_cmd::recorder_browse_folder,
             // ── 安全防护 ──
             tauri_cmd::api_security_check,
@@ -2116,7 +2119,20 @@ pub async fn api_start_native_record(
     if let Some(r) = region {
         crate::global_capture::set_record_region(r.x, r.y, r.w, r.h, r.dpr);
     }
-    crate::global_capture::start_native_record(app_handle)
+    let result = crate::global_capture::start_native_record(app_handle.clone());
+    // 后端兜底：原生录制一旦启动成功，立即隐藏全屏置顶的 recorder 窗口并设鼠标穿透。
+    // 与前端 recorder_enter_capture_mode 构成双保险——即使前端 IPC 失败被吞，
+    // 窗口也不会拦截鼠标（点不动软件）或被 xcap 抓进画面（录出来是静态页面）。
+    // 降级到 getDisplayMedia 时本函数返回 Err，不会走到这里（那条路径窗口保持可见）。
+    if result.is_ok() {
+        use tauri::Manager as _;
+        if let Some(win) = app_handle.get_webview_window("recorder") {
+            let _ = win.set_ignore_cursor_events(true);
+            let _ = win.hide();
+            log::info!("[recorder] 原生录制启动成功，后端兜底：隐藏窗口 + 鼠标穿透");
+        }
+    }
+    result
 }
 
 /// 录屏选区参数（前端 recorder.html 在开始录制时下发）
@@ -2183,14 +2199,41 @@ pub async fn screenshot_result(
     app_handle: tauri::AppHandle,
     image_base64: String,
     action: String,
+    save_dir: Option<String>,
 ) -> Result<(), String> {
     // 先立即关闭窗口（防止保存过程中窗口挡在屏幕上，用户以为卡死）
     crate::global_capture::close_screenshot_window(&app_handle);
     // 后台线程处理保存/剪贴板（PowerShell 调用阻塞 1-3 秒，不能卡住 async runtime）
     tauri::async_runtime::spawn_blocking(move || {
-        let _ = crate::global_capture::handle_screenshot_result(&app_handle, image_base64, action);
+        let _ = crate::global_capture::handle_screenshot_result(&app_handle, image_base64, action, save_dir);
     });
     Ok(())
+}
+
+/// 截图保存按钮：弹出原生「选择文件夹」对话框，返回用户指定目录（取消返回 None）。
+/// 复用 dialog 插件，与 recorder_browse_folder / 批量导出图片同款，不写死 Pictures。
+#[tauri::command]
+pub async fn screenshot_browse_folder(app_handle: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    use tauri::Manager as _;
+    // 截图窗口全屏置顶，会挡住原生文件夹对话框；临时取消置顶并最小化，
+    // 让对话框可见可交互，选完立即恢复（否则用户看到"点了没反应"）。
+    let win = app_handle.get_webview_window("screenshot");
+    if let Some(w) = &win {
+        let _ = w.set_always_on_top(false);
+        let _ = w.minimize();
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    app_handle.dialog().file().pick_folder(move |p| {
+        let _ = tx.send(p.map(|x| x.to_string()));
+    });
+    let picked = rx.await.map_err(|_| "Dialog canceled".to_string())?;
+    if let Some(w) = &win {
+        let _ = w.unminimize();
+        let _ = w.set_always_on_top(true);
+        let _ = w.set_focus();
+    }
+    Ok(picked)
 }
 
 /// 截图窗口请求 OCR 识别
@@ -2302,6 +2345,42 @@ pub async fn recorder_set_ignore_cursor(app_handle: tauri::AppHandle, ignore: bo
     use tauri::Manager as _;
     if let Some(win) = app_handle.get_webview_window("recorder") {
         let _ = win.set_ignore_cursor_events(ignore);
+    }
+    Ok(())
+}
+
+/// 录制开始：让全屏置顶的 recorder 窗口退出交互（隐藏 + 鼠标穿透）。
+///
+/// 背景（v2.3.24 修复）：recorder 是一个覆盖整屏的 always_on_top 透明窗口。
+/// 仅靠 set_ignore_cursor_events(true) 不够——WebView2 的合成层仍可能被
+/// xcap 的 DXGI Desktop Duplication 抓进帧里，表现为「录到一张静态图」；
+/// 且前端 fire-and-forget 的 IPC 一旦失败，窗口会继续吃掉所有鼠标点击，
+/// 导致录制期间无法操作被录软件（视频自然静止）。
+/// 这里在原生录屏启动成功后由后端强制隐藏窗口：隐藏后 WebView 仍存活，
+/// Tauri 事件照常送达、captureStream(0)+requestFrame 照常推帧，
+/// 但窗口不再遮挡鼠标、也不会被抓进画面。
+#[tauri::command]
+pub async fn recorder_enter_capture_mode(app_handle: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager as _;
+    if let Some(win) = app_handle.get_webview_window("recorder") {
+        let _ = win.set_ignore_cursor_events(true);
+        let _ = win.hide();
+        log::info!("[recorder] 已进入捕获模式：窗口隐藏 + 鼠标穿透");
+    }
+    Ok(())
+}
+
+/// 录制停止/保存：把窗口恢复出来显示保存对话框（反向操作 enter_capture_mode）。
+#[tauri::command]
+pub async fn recorder_exit_capture_mode(app_handle: tauri::AppHandle) -> Result<(), String> {
+    use tauri::Manager as _;
+    if let Some(win) = app_handle.get_webview_window("recorder") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+        // 保存对话框需要真实点击，恢复鼠标捕获
+        let _ = win.set_ignore_cursor_events(false);
+        log::info!("[recorder] 已退出捕获模式：窗口显示 + 鼠标恢复");
     }
     Ok(())
 }

@@ -61,7 +61,36 @@ test("截图：缓存戳已随内容变更递增（预创建窗口页面不刷�
   assert.ok(versions.length >= 1, "预创建 URL 应带版本参数");
   const uniq = [...new Set(versions.map((v) => v.split("=")[1]))];
   assert.equal(uniq.length, 1, "所有截图页 URL 版本必须一致");
-  assert.equal(uniq[0], "20261201-v1", "改了 screenshot.html 就必须递增缓存版本");
+  assert.equal(uniq[0], "20261201-v3", "改了 screenshot.html 就必须递增缓存版本");
+});
+
+// ── 截图保存目录选择 ──────────────────────────────────────
+test("截图：💾 保存必须先弹目录选择，✓ 复制保持原行为", () => {
+  const click = between(shotSrc, "function onToolbarClick(e)", "function inRegion(", "onToolbarClick");
+  assert.match(click, /\.anno-save'\)\)\s*\{\s*saveToFile\(\)/, "💾 必须走 saveToFile（弹目录）");
+  assert.match(click, /\.anno-confirm'\)\)\s*\{\s*confirmEdit\('copy'\)/, "✓ 必须保持 confirmEdit('copy') 不变");
+  assert.doesNotMatch(click, /\.anno-save'\)\)\s*\{\s*confirmEdit/, "💾 不得再直接 confirmEdit 写死 Pictures");
+
+  const save = between(shotSrc, "async function saveToFile()", "async function confirmEdit(", "saveToFile");
+  assert.match(save, /screenshot_browse_folder/, "IPC 路径必须调 screenshot_browse_folder 原生对话框");
+  assert.match(save, /\/api\/browse-folder/, "HTTP 兜底必须复用 /api/browse-folder");
+  assert.match(save, /if \(!dir\)[\s\S]{0,80}return/, "取消目录选择必须保持截图界面，不保存不关窗");
+  assert.match(save, /confirmEdit\('both',\s*dir\)/, "选中目录后带 saveDir 走保存");
+});
+
+test("截图：saveDir 经由 IPC + HTTP 两路传给后端", () => {
+  const confirm = between(shotSrc, "async function confirmEdit(action, saveDir)", "async function doOCR()", "confirmEdit");
+  assert.match(confirm, /invoke\('screenshot_result'[\s\S]{0,200}saveDir:/, "IPC 必须带 saveDir");
+  assert.match(confirm, /httpPost\('\/api\/screenshot\/result'[\s\S]{0,200}saveDir:/, "HTTP 兜底必须带 saveDir");
+
+  assert.match(libSrc, /pub async fn screenshot_browse_folder/, "必须有目录选择 IPC 命令");
+  assert.match(libSrc, /tauri_cmd::screenshot_browse_folder/, "目录选择命令必须注册到 generate_handler");
+  assert.match(libSrc, /pub async fn screenshot_result\([\s\S]{0,200}save_dir: Option<String>/, "screenshot_result 命令必须接收 save_dir");
+
+  const handler = captureSrc;
+  assert.match(handler, /fn handle_screenshot_result\([\s\S]{0,220}save_dir: Option<String>/, "后端保存函数必须接收 save_dir");
+  assert.match(handler, /save_dir[\s\S]{0,200}PathBuf::from/, "指定目录时必须用该目录");
+  assert.match(handler, /unwrap_or_else\([\s\S]{0,200}Pictures/, "未指定目录时回退 Pictures");
 });
 
 // ── 录屏动态画面 ──────────────────────────────────────────
@@ -74,6 +103,53 @@ test("录屏：帧流用串行解码避免 Image 复用竞态", () => {
   assert.doesNotMatch(listener, /frameImg\.src\s*=\s*dataUrl/, "不得再对单个 Image 对象反复覆写 src（新帧打断旧 onload → 停帧）");
   assert.match(listener, /pendingFrame\s*=\s*b64/, "新帧应存为 pending，由 drainFrame 串行处理");
   assert.match(listener, /if \(decodingFrame\) return/, "解码中到达的帧不得并行处理");
+});
+
+test("录屏：录制期间隐藏全屏置顶窗口，消除鼠标遮挡与静态画面", () => {
+  // 后端：原生录制启动成功后兜底隐藏窗口 + 鼠标穿透（与前端构成双保险）
+  const start = between(libSrc, "pub async fn api_start_native_record", "/// 录屏选区参数", "api_start_native_record");
+  assert.match(start, /start_native_record\(app_handle\.clone\(\)\)/, "必须 clone 句柄，启动后还要操作窗口");
+  assert.match(start, /result\.is_ok\(\)/, "仅在原生录制成功后才隐藏（降级路径窗口须保持可见）");
+  assert.match(start, /get_webview_window\("recorder"\)/, "必须拿到 recorder 窗口才能隐藏");
+  assert.match(start, /set_ignore_cursor_events\(true\)/, "后端兜底必须设鼠标穿透");
+  assert.match(start, /\.hide\(\)/, "后端兜底必须隐藏全屏置顶窗口（否则挡鼠标 + 被 xcap 抓进画面）");
+
+  // 进入/退出捕获模式两个 IPC 命令都存在且注册
+  assert.match(libSrc, /pub async fn recorder_enter_capture_mode/, "必须有进入捕获模式命令");
+  assert.match(libSrc, /pub async fn recorder_exit_capture_mode/, "必须有退出捕获模式命令");
+  assert.match(libSrc, /tauri_cmd::recorder_enter_capture_mode/, "进入捕获模式命令必须注册");
+  assert.match(libSrc, /tauri_cmd::recorder_exit_capture_mode/, "退出捕获模式命令必须注册");
+  const enter = between(libSrc, "pub async fn recorder_enter_capture_mode", "/// 录制停止/保存", "enter_capture_mode");
+  assert.match(enter, /\.hide\(\)/, "进入捕获模式必须隐藏窗口");
+  const exit = between(libSrc, "pub async fn recorder_exit_capture_mode", "/// 录屏保存对话框的目录选择", "exit_capture_mode");
+  assert.match(exit, /\.show\(\)/, "退出捕获模式必须显示窗口（保存对话框要用）");
+  assert.match(exit, /set_ignore_cursor_events\(false\)/, "退出捕获模式必须恢复鼠标（保存对话框要点）");
+});
+
+test("录屏：原生 + 降级两条路径都确保点击穿透，保存前恢复窗口", () => {
+  // 原生路径：await 进入捕获模式，失败退回仅穿透（不再 fire-and-forget 吞错误）
+  const native = between(recSrc, "let captureModeOk = false;", "function showRecordingHint(", "原生录制启动");
+  assert.match(native, /await invoke\('recorder_enter_capture_mode'\)/, "原生路径必须 await 进入捕获模式");
+  assert.match(native, /captureModeOk\s*=\s*true/, "必须确认捕获模式成功");
+  assert.match(native, /recorder_set_ignore_cursor', \{ ignore: true \}/, "IPC 失败必须退回仅穿透");
+
+  // 降级路径：getDisplayMedia 分支也必须设点击穿透（历史遗漏）
+  const fallback = between(recSrc, "if (!nativeStarted) {", "// 原生录屏模式", "降级录制");
+  assert.match(fallback, /recorder_set_ignore_cursor', \{ ignore: true \}/, "降级路径必须设点击穿透，否则窗口挡鼠标");
+  assert.doesNotMatch(fallback, /recorder_enter_capture_mode/, "降级路径靠 rAF 推帧，不能隐藏窗口（会被节流停帧）");
+
+  // 保存对话框：先退出捕获模式显示窗口，再恢复鼠标
+  const save = between(recSrc, "async function showSaveDialog(blob, base64)", "document.body.innerHTML = '';", "showSaveDialog");
+  assert.match(save, /await invoke\('recorder_exit_capture_mode'\)/, "保存前必须显示窗口，否则对话框无处可点");
+  assert.match(save, /recorder_set_ignore_cursor', \{ ignore: false \}/, "退出捕获模式失败时退回恢复鼠标");
+});
+
+test("录屏：缓存戳随 recorder.html 变更递增", () => {
+  const versions = captureSrc.match(/recorder\.html\?v=(\d{8}-v\d+)/g) || [];
+  assert.ok(versions.length >= 1, "应存在带版本参数的 recorder.html URL");
+  const uniq = [...new Set(versions.map((v) => v.split("=")[1]))];
+  assert.equal(uniq.length, 1, "所有 recorder.html URL 版本必须一致");
+  assert.equal(uniq[0], "20261201-v2", "改了 recorder.html 就必须递增缓存版本");
 });
 
 test("录屏：节流跳过帧时 sleep 避免忙等", () => {

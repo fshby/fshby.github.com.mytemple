@@ -476,7 +476,7 @@ pub fn precreate_windows(app: &AppHandle, port: u16) {
 
     // 预创建截图窗口
     if app.get_webview_window("screenshot").is_none() {
-        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20261201-v1", port);
+        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20261201-v3", port);
         if let Ok(url_parsed) = url::Url::parse(&url) {
             match tauri::WebviewWindowBuilder::new(
                 app,
@@ -514,7 +514,7 @@ pub fn precreate_windows(app: &AppHandle, port: u16) {
 
     // 预创建录屏窗口
     if app.get_webview_window("recorder").is_none() {
-        let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v1", port);
+        let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v2", port);
         if let Ok(url_parsed) = url::Url::parse(&url) {
             match tauri::WebviewWindowBuilder::new(
                 app,
@@ -825,7 +825,15 @@ pub fn close_screenshot_window(app: &AppHandle) {
 }
 
 /// 处理截图结果（复制到剪贴板/保存文件）
-pub fn handle_screenshot_result(app: &AppHandle, image_base64: String, action: String) -> Result<(), String> {
+///
+/// `save_dir` 是用户在原生「选择文件夹」对话框里指定的目录（💾 保存按钮）。
+/// 指定时写入该目录；未指定（✓ 复制按钮或旧调用方）时回退到 Pictures 默认目录。
+pub fn handle_screenshot_result(
+    app: &AppHandle,
+    image_base64: String,
+    action: String,
+    save_dir: Option<String>,
+) -> Result<(), String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD.decode(&image_base64)
         .map_err(|e| format!("base64 解码失败: {}", e))?;
@@ -841,11 +849,16 @@ pub fn handle_screenshot_result(app: &AppHandle, image_base64: String, action: S
 
     // action=save 或 both 时，额外保存到文件
     if action == "save" || action == "both" {
-        let save_dir = std::env::var("USERPROFILE")
-            .map(|p| std::path::PathBuf::from(p).join("Pictures"))
-            .unwrap_or_else(|_| std::path::PathBuf::from("."));
-        let _ = std::fs::create_dir_all(&save_dir);
-        let path = save_dir.join(&default_name);
+        let dir = save_dir
+            .filter(|s| !s.trim().is_empty())
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::env::var("USERPROFILE")
+                    .map(|p| std::path::PathBuf::from(p).join("Pictures"))
+                    .unwrap_or_else(|_| std::path::PathBuf::from("."))
+            });
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join(&default_name);
         match std::fs::write(&path, &bytes) {
             Ok(_) => { log::info!("[screenshot] 已保存到: {}", path.display()); }
             Err(e) => { log::warn!("[screenshot] 保存失败: {}", e); }
@@ -1062,7 +1075,7 @@ fn prepare_recorder_window(app: &AppHandle) {
         }
         _ => (1920.0, 1080.0),
     };
-    let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v1", port);
+    let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v2", port);
     let url_parsed = match url::Url::parse(&url) {
         Ok(u) => u,
         Err(e) => {
