@@ -2335,9 +2335,14 @@ pub async fn recorder_result(
     filename: String,
     save_path: Option<String>,
 ) -> Result<(), String> {
-    // 先立即关闭窗口（防止保存过程中窗口挡在屏幕上）
-    crate::global_capture::close_recorder_window(&app_handle);
-    // 再处理保存（后台处理，不影响用户）
+    // 💾 保存：IPC 与 HTTP 两条路径都汇入同一个原生「另存为」入口。
+    // ⚠️ 绝不在弹框前 close/hide recorder 窗 —— 该 WebView 正是 IPC 发起方，
+    // hide 会挂起 WebView2（截图 v2.3.28 已踩过），弹框回调会丢。
+    // 窗口的前端视觉消解由 showSaveDialog 完成，真正 hide 放到对话框结束后。
+    if action == "save" && save_path.as_deref().map_or(true, |s| s.trim().is_empty()) {
+        log::info!("[recorder] recorder_result 走 recorder_save_via_picker (IPC)");
+        return crate::global_capture::recorder_save_via_picker(&app_handle, &image_base64, &filename).await;
+    }
     let _ = crate::global_capture::handle_recorder_result(&app_handle, image_base64, action, filename, save_path);
     Ok(())
 }

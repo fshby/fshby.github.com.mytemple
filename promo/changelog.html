@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.29</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.30</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.30">v2.3.30</a> — 🎬 录屏修复：时间驱动补帧让鼠标操作进视频、单色光标 AND/XOR 合成；保存改原生「另存为」可选任意目录</li>
             <li><a href="#v2.3.29">v2.3.29</a> — 💾 保存架构级修复：IPC/HTTP 双路径统一弹另存为、失败保留画面可重试</li>
             <li><a href="#v2.3.28">v2.3.28</a> — 💾 另存为修复：弹框前不再 hide 截图窗（会挂起 WebView 导致回调丢失），改到对话框结束后再关窗</li>
             <li><a href="#v2.3.27">v2.3.27</a> — 💾 保存交互重做：一段式（先关截图窗再以主窗口为 parent 弹另存为对话框），画面即消解、对话框可选中</li>
@@ -140,6 +141,27 @@
           </ul>
         </div>
 
+                <article class="doc-section reveal" id="v2.3.30">
+          <h3>v2.3.30 · 🎬 录屏鼠标与保存修复</h3>
+<p>反馈「录制视频里看不到鼠标操作桌面软件」以及「录屏无法保存到自定义文件目录」。深度分析后确认二者<b>不是同一个根因</b>，本版分别做架构级修复。</p>
+
+          <h4>一、鼠标操作录不进视频：帧驱动 → 时间驱动</h4>
+          <ul>
+            <li><b>主因</b>：xcap 底层 DXGI 录制只有 <code>LastPresentTime != 0</code>（桌面内容真的更新）才送帧；单纯移动鼠标、点击但不改变画面<b>不产生帧</b>。旧实现只在收到帧时才采样光标并推流，没有帧就没有光标。</li>
+            <li><b>修复</b>：<code>stream_frames_to_frontend</code> 缓存最近一帧，即使 DXGI 不送帧也每 <b>50ms</b> 用最近帧 + 当前光标重新编码补一帧；仍保持 20fps 上限，静态桌面不会忙等。</li>
+            <li><b>单色光标</b>：改为按 <b>AND/XOR 双位面</b>合成，不再只读 <code>hbmMask</code> 上半部分；彩色光标用 AND 掩码修正 alpha，I-beam、十字等不再不可见或变黑块。</li>
+            <li>降级路径与原生路径共用同一套光标补偿逻辑，避免多次重试后必然丢鼠标。</li>
+          </ul>
+
+          <h4>二、无法保存到自定义目录：层级 + 保存前 hide</h4>
+          <ul>
+            <li>录屏窗是 <code>always_on_top(true)</code> 的全屏透明窗，旧两段式自绘弹窗 + 无主原生目录框会落在置顶窗<b>后面</b>，表现为「浏览没反应 / 文件管理器选不中」。</li>
+            <li><b>修复</b>：删掉自绘「文件名 + 目录 + 浏览」弹窗，改用原生 <code>save_file</code> <b>「另存为」</b>对话框（可直接改文件名、选任意目录）；弹框前只取消置顶 + 鼠标穿透，<b>不设 parent</b>。</li>
+            <li><b>绝不 hide 发起 IPC 的 recorder WebView</b>：IPC 与 HTTP 兜底统一汇入 <code>recorder_save_via_picker</code>，对话框结束后再关窗；这正是截图 v2.3.28 踩过的坑。</li>
+            <li>保存失败保留视频，前端提供「重试 / 关闭」；对话框 120 秒无回调兜底复位。</li>
+          </ul>
+          <p>缓存戳 v3，自动化测试 400/400 通过，<code>cargo check --release</code> 通过。</p>
+              </article>
                 <article class="doc-section reveal" id="v2.3.29">
           <h3>v2.3.29 · 💾 保存架构级修复</h3>
 <p>连续多版反馈「点 💾 保存后画面消失、但没有出现文件保存界面」。本版不再打补丁，而是把保存链路做架构级收敛。</p>

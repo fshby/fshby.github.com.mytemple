@@ -8,9 +8,9 @@
 //       自测量塌缩防护）→ hljs 代码高亮 → 图片/视频经 /source/<wsId>/… 资产端点。
 // 所有请求带 X-Lan-Token 头；无任何 Tauri / 云端依赖、无任何外链。
 
-import { createMarkdownEditor } from "/editor-core.js?v=20261201-37335010";
-import { decodeMathEntities } from "/modules/math-entities.js?v=20261201-37335010";
-import { outdentAtCursor } from "/modules/editor-utils.js?v=20261201-37335010";
+import { createMarkdownEditor } from "/editor-core.js?v=20261204-37335010";
+import { decodeMathEntities } from "/modules/math-entities.js?v=20261204-37335010";
+import { outdentAtCursor } from "/modules/editor-utils.js?v=20261204-37335010";
 
 const TOKEN_KEY = "mt-lan-token";
 // 第三方库缓存戳：与桌面端同源自托管（public/vendor），戳由 npm run stamp 统一维护

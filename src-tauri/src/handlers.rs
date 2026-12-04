@@ -4245,8 +4245,15 @@ async fn recorder_result_http(Json(req): Json<RecorderResultRequest>) -> impl In
         Some(h) => h.clone(),
         None => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "AppHandle 未初始化"),
     };
-    // 先关闭窗口（防止保存过程中窗口挡在屏幕上），close_recorder_window 内部会停止原生录屏 + 释放锁
-    crate::global_capture::close_recorder_window(&app_handle);
+    // 与 IPC 路径同构：无预置目录的保存必须弹原生「另存为」，
+    // 且绝不在弹框前 close/hide 发起请求的 recorder WebView。
+    if req.action == "save" && req.save_path.as_deref().map_or(true, |s| s.trim().is_empty()) {
+        log::info!("[recorder] recorder_result_http 走 recorder_save_via_picker (HTTP)");
+        return match crate::global_capture::recorder_save_via_picker(&app_handle, &req.image, &req.filename).await {
+            Ok(_) => raw_json(serde_json::json!({ "ok": true })),
+            Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+    }
     let app_clone = app_handle.clone();
     tokio::task::spawn_blocking(move || {
         let _ = crate::global_capture::handle_recorder_result(

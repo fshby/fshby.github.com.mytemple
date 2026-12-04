@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.29",
+    "version":  "2.3.30",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "截图保存架构级修复：IPC与HTTP两条路径统一弹另存为对话框；弹框前不hide截图窗、不设parent并让鼠标穿透；保存失败保留画面可重试（含重试提示），防重复提交。",
-    "releaseNotes":  "v2.3.29 release. See changelog for details.",
+    "latestReleaseNotes":  "录屏两大修复：时间驱动补帧让鼠标操作进视频（单色光标 AND/XOR 合成）；保存改原生另存为对话框，取消置顶+鼠标穿透、不 hide WebView、IPC/HTTP 统一、失败保留可重试。测试 400/400。",
+    "releaseNotes":  "v2.3.30 release. See changelog for details.",
     "releaseDate":  "2026-12-04"
 }

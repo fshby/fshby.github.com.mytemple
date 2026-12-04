@@ -127,6 +127,38 @@ test("截图：前端保存失败保留画面可重试（架构级收敛）", ()
   assert.match(ce, /doHttp\(\)\.then\(finalizeOnSuccess\)/, "HTTP 兜底成功也要清理 UI");
 });
 
+// ── 录屏保存：原生另存为，IPC/HTTP 同构 ────────────────────
+test("录屏：💾 用原生另存为，取消置顶 + 鼠标穿透，弹框前不 hide", () => {
+  const show = between(recSrc, "async function showSaveDialog(base64)", "function cleanupAndClose()", "showSaveDialog");
+  assert.doesNotMatch(show, /save-dialog|saveFilePath|browseBtn|recorder_browse_folder/,
+    "不得再自建 HTML 两段式保存弹窗（无主原生对话框会落在置顶窗后面）");
+  assert.match(show, /await invoke\('recorder_exit_capture_mode'\)/, "保存前必须显示 recorder 窗");
+  assert.match(show, /if \(getInvoke\(\)\)/, "IPC 可用时只走 IPC，避免保存失败时重复弹第二个对话框");
+  assert.match(show, /invoke\('recorder_result'/, "IPC 路径必须提交给 recorder_result");
+  assert.match(show, /httpPost\('\/api\/recorder\/result'/, "IPC 不可用时必须能降级 HTTP");
+
+  const result = between(libSrc, "pub async fn recorder_result(", "/// 关闭录屏窗口", "recorder_result");
+  assert.match(result, /action == "save"/, "仅 save 走另存为");
+  assert.match(result, /recorder_save_via_picker/, "IPC 路径必须汇入统一另存为入口");
+  assert.doesNotMatch(result, /close_recorder_window/, "弹框前绝不 hide 发起 IPC 的 recorder WebView");
+
+  const handlers = fs.readFileSync(path.join(root, "src-tauri", "src", "handlers.rs"), "utf8");
+  const http = between(handlers, "async fn recorder_result_http(", "/// POST /api/screenshot/result", "recorder_result_http");
+  assert.match(http, /recorder_save_via_picker/, "HTTP 兜底必须与 IPC 汇入同一另存为入口");
+  assert.doesNotMatch(http, /close_recorder_window/, "HTTP 兜底弹框前也不得 hide recorder WebView");
+
+  const picker = between(captureSrc, "pub async fn recorder_save_via_picker(", "// ── 录屏 IPC 命令", "recorder_save_via_picker");
+  assert.match(picker, /set_always_on_top\(false\)/, "弹框前必须取消置顶，否则原生对话框落在后面");
+  assert.match(picker, /set_ignore_cursor_events\(true\)/, "弹框前必须鼠标穿透，避免挡住对话框");
+  assert.match(picker, /save_file\(/, "必须用原生另存为对话框（可改文件名/选任意目录）");
+  assert.match(picker, /set_file_name/, "另存为必须给默认文件名");
+  assert.doesNotMatch(picker, /set_parent/, "不设 parent（对齐截图 v2.3.29 收敛结论）");
+  assert.doesNotMatch(picker, /\.hide\(\)/, "弹框前绝不 hide（WebView2 挂起丢回调）");
+  const iAwait = picker.indexOf("let picked");
+  const iRestore = picker.indexOf("set_always_on_top(true)");
+  assert.ok(iAwait >= 0 && iRestore > iAwait, "恢复交互状态必须在对话框结束后");
+});
+
 // ── 录屏动态画面 ──────────────────────────────────────────
 test("录屏：帧流用串行解码避免 Image 复用竞态", () => {
   const frameFlow = between(recSrc, "async function drainFrame()", "function getInvoke()", "drainFrame");
@@ -173,7 +205,7 @@ test("录屏：原生 + 降级两条路径都确保点击穿透，保存前恢�
   assert.doesNotMatch(fallback, /recorder_enter_capture_mode/, "降级路径靠 rAF 推帧，不能隐藏窗口（会被节流停帧）");
 
   // 保存对话框：先退出捕获模式显示窗口，再恢复鼠标
-  const save = between(recSrc, "async function showSaveDialog(blob, base64)", "document.body.innerHTML = '';", "showSaveDialog");
+  const save = between(recSrc, "async function showSaveDialog(base64)", "function cleanupAndClose()", "showSaveDialog");
   assert.match(save, /await invoke\('recorder_exit_capture_mode'\)/, "保存前必须显示窗口，否则对话框无处可点");
   assert.match(save, /recorder_set_ignore_cursor', \{ ignore: false \}/, "退出捕获模式失败时退回恢复鼠标");
 });
@@ -183,7 +215,7 @@ test("录屏：缓存戳随 recorder.html 变更递增", () => {
   assert.ok(versions.length >= 1, "应存在带版本参数的 recorder.html URL");
   const uniq = [...new Set(versions.map((v) => v.split("=")[1]))];
   assert.equal(uniq.length, 1, "所有 recorder.html URL 版本必须一致");
-  assert.equal(uniq[0], "20261201-v2", "改了 recorder.html 就必须递增缓存版本");
+  assert.equal(uniq[0], "20261201-v3", "改了 recorder.html 就必须递增缓存版本");
 });
 
 test("录屏：节流跳过帧时 sleep 避免忙等", () => {
@@ -214,6 +246,27 @@ test("录屏：用 Win32 自绘光标补偿 xcap 的 DXGI 后端（不含光标�
   assert.match(cargoToml, /Win32_Graphics_Gdi/, "windows crate 必须启用 GDI feature（GetDIBits 读光标位图）");
 });
 
+
+test("录屏：无桌面更新时按固定间隔用最近帧 + 当前光标补帧", () => {
+  const fn = between(captureSrc, "fn stream_frames_to_frontend", "fn show_focus_main", "stream_frames_to_frontend");
+  assert.match(fn, /CURSOR_REFRESH_INTERVAL/, "必须存在独立的定时补帧间隔常量");
+  assert.match(fn, /last_raw/, "必须缓存最近一帧用于无新帧时重采样光标");
+  assert.match(fn, /last_raw\.is_some\(\)\s*&&\s*last_emit\.elapsed\(\)\s*>=\s*CURSOR_REFRESH_INTERVAL/,
+    "无新桌面帧时必须定时补帧（鼠标移动不会触发 DXGI 送帧）");
+  assert.match(fn, /emit_encoded_frame\(&app, raw, last_w, last_h\)/, "补帧必须与正常帧走同一编码/emit 入口");
+  // 补帧也必须受 20fps 上限约束，不能把静态桌面变成忙等。
+  assert.match(fn, /let min_interval = std::time::Duration::from_millis\(50\)/, "仍保持 20fps 上限");
+});
+
+test("录屏：单色光标按 AND/XOR 双位面合成，不再只读上半掩码", () => {
+  assert.match(cursorSrc, /read_dib_rows\(info\.hbmMask, 1\)/, "必须按 1bpp 读取 AND+XOR 掩码");
+  assert.match(cursorSrc, /and_bit/, "必须处理 AND 透明位");
+  assert.match(cursorSrc, /xor_bit/, "必须处理 XOR 颜色位");
+  assert.match(cursorSrc, /mask\[h as usize \* mask_stride as usize \+ mi\]/, "必须读取下半 XOR 位面，而非只读上半");
+  assert.match(cursorSrc, /pixels\[di \+ 3\] = 255/, "不透明像素必须写 alpha=255，否则 blend 会跳过整枚光标");
+  // 彩色光标也要用 AND 掩码修正 alpha，避免 GetDIBits 的 alpha=0 让光标整体消失。
+  assert.match(cursorSrc, /if and_set \{[\s\S]{0,80}pixels\[di \+ 3\] = 0/, "彩色光标必须按 AND 掩码清 alpha");
+});
 
 // ── 💾 保存：前端立即完成、不阻塞在对话框（真机回归）──────────
 // 历史 bug（v2.3.24/25）：前端自己弹目录对话框，截图窗还开着挡住对话框，

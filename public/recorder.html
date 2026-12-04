@@ -676,7 +676,7 @@ async function stopRecording(cancel) {
     saved = true;
     clearTimeout(saveTimeout);
     const base64 = reader.result.split(',')[1];
-    showSaveDialog(blob, base64);
+    showSaveDialog(base64);
   };
   reader.onerror = () => {
     saved = true;
@@ -686,122 +686,65 @@ async function stopRecording(cancel) {
   reader.readAsDataURL(blob);
 }
 
-// 弹出保存对话框：让用户选择文件名和保存目录
-async function showSaveDialog(blob, base64) {
-  // 退出捕获模式：把隐藏的窗口显示回来并恢复鼠标，否则保存对话框无处可点。
-  // 先尝试新命令，失败则退回旧的「仅恢复鼠标」（兼容旧后端）。
+// 保存录屏：交给原生「另存为」对话框（可改文件名、选任意目录），不再自建 HTML 两段式弹窗。
+// 关键：弹框前绝不 hide 发起 IPC 的 recorder WebView（v2.3.28 截图教训）；
+// 由 Rust 侧取消置顶 + 鼠标穿透，对话框结束后再由前端 closeRecorderWindow。
+async function showSaveDialog(base64) {
   try { await invoke('recorder_exit_capture_mode'); } catch (_) {
     try { invoke('recorder_set_ignore_cursor', { ignore: false }).catch(() => {}); } catch (_) {}
   }
 
-  document.body.innerHTML = '';
-
-  // 获取默认保存目录：工作区/Videos
-  let defaultDir = '';
-  try {
-    const wsRoot = await getDefaultWorkspaceRoot();
-    if (wsRoot) {
-      defaultDir = wsRoot.replace(/[\\/]+$/, '') + (wsRoot.includes('\\') ? '\\Videos' : '/Videos');
-    }
-  } catch (_) {}
-
   const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
   const defaultName = `recording_${ts}.webm`;
-  const sizeMB = (blob.size / 1024 / 1024).toFixed(2);
 
-  const dialog = document.createElement('div');
-  dialog.className = 'save-dialog';
-  dialog.innerHTML = `
-    <h3>保存录屏</h3>
-    <div style="margin-bottom:14px">
-      <label>文件名</label>
-      <input type="text" id="saveFileName" value="${defaultName}" />
-    </div>
-    <div style="margin-bottom:14px">
-      <label>保存位置${defaultDir ? '（默认：工作区/Videos）' : ''}</label>
-      <div class="save-path-row">
-        <input type="text" id="saveFilePath" value="${defaultDir}" placeholder="选择保存目录..." />
-        <button type="button" class="browse-btn" id="browseBtn">浏览...</button>
-      </div>
-      <div class="file-size">文件大小：${sizeMB} MB</div>
-    </div>
-    <div class="save-dialog-actions">
-      <button type="button" class="cancel-btn" id="cancelSaveBtn">取消</button>
-      <button type="button" class="save-btn" id="confirmSaveBtn">保存</button>
-    </div>
-  `;
-  document.body.appendChild(dialog);
+  const tip = document.createElement('div');
+  tip.className = 'loading-tip';
+  tip.textContent = '正在打开另存为…';
+  document.body.appendChild(tip);
 
-  const nameInput = dialog.querySelector('#saveFileName');
-  const pathInput = dialog.querySelector('#saveFilePath');
-  const browseBtn = dialog.querySelector('#browseBtn');
-  const cancelBtn = dialog.querySelector('#cancelSaveBtn');
-  const saveBtn = dialog.querySelector('#confirmSaveBtn');
+  const finish = () => {
+    if (tip.parentNode) tip.remove();
+    document.body.innerHTML = '';
+    closeRecorderWindow();
+  };
 
-  nameInput.focus();
-  nameInput.select();
+  const fail = () => {
+    if (tip.parentNode) tip.remove();
+    const box = document.createElement('div');
+    box.className = 'loading-tip';
+    box.style.cssText += ';display:flex;gap:10px;align-items:center';
+    const label = document.createElement('span');
+    label.textContent = '保存失败，视频尚未丢失';
+    box.appendChild(label);
+    const retry = document.createElement('button');
+    retry.textContent = '重试';
+    retry.addEventListener('click', () => { box.remove(); submit(); });
+    box.appendChild(retry);
+    const discard = document.createElement('button');
+    discard.textContent = '关闭';
+    discard.addEventListener('click', () => { box.remove(); finish(); });
+    box.appendChild(discard);
+    document.body.appendChild(box);
+  };
 
-  // 浏览目录（优先使用 Tauri dialog 插件，比 PowerShell 更可靠）
-  browseBtn.addEventListener('click', async () => {
-    try {
-      const res = await invoke('recorder_browse_folder');
-      if (res) {
-        pathInput.value = res;
-      }
-    } catch (_) {
-      // 降级：api_browse_folder (PowerShell)
-      try {
-        const res2 = await invoke('api_browse_folder');
-        if (res2?.path) pathInput.value = res2.path;
-      } catch (__) {
-        try {
-          const res3 = await httpGet('/api/browse-folder');
-          if (res3?.path) pathInput.value = res3.path;
-        } catch (___) {}
-      }
-    }
-  });
-
-  // 保存
-  const doSave = () => {
-    const fname = nameInput.value.trim() || defaultName;
-    const savePath = pathInput.value.trim();
-    saveBtn.disabled = true;
-    cancelBtn.disabled = true;
-    saveBtn.textContent = '保存中...';
-
-    const finish = () => {
-      document.body.innerHTML = '';
-      closeRecorderWindow();
-    };
-
-    invoke('recorder_result', {
-      imageBase64: base64,
-      action: 'save',
-      filename: fname,
-      savePath: savePath || undefined,
-    }).then(finish).catch(() => {
-      // IPC 降级：HTTP（HTTP 结构体用 snake_case 字段名）
+  // IPC 可用时只走 IPC：即便 Rust 保存失败也不再重复弹第二个原生对话框。
+  // 只有 IPC 完全不可用（External HTTP 页面拿不到 __TAURI__）才走 HTTP 兜底。
+  const submit = () => {
+    if (getInvoke()) {
+      invoke('recorder_result', {
+        imageBase64: base64,
+        action: 'save',
+        filename: defaultName,
+      }).then(finish).catch(fail);
+    } else {
       httpPost('/api/recorder/result', {
         image: base64,
         action: 'save',
-        filename: fname,
-        save_path: savePath || undefined,
-      }).then(finish).catch(finish);
-    });
+        filename: defaultName,
+      }).then(finish).catch(fail);
+    }
   };
-
-  saveBtn.addEventListener('click', doSave);
-  cancelBtn.addEventListener('click', () => {
-    document.body.innerHTML = '';
-    cleanupAndClose();
-  });
-
-  // 快捷键：Enter 保存，Esc 取消
-  dialog.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter') { e.preventDefault(); doSave(); }
-    else if (e.key === 'Escape') { e.preventDefault(); cancelBtn.click(); }
-  }, true);
+  submit();
 }
 
 function cleanupAndClose() {

@@ -12,7 +12,7 @@
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::{
     CreateCompatibleDC, DeleteDC, DeleteObject, GetDIBits, GetObjectW, SelectObject, BITMAP,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, HBITMAP,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetCursorInfo, GetIconInfo, CURSORINFO, CURSORINFO_FLAGS, ICONINFO,
@@ -126,13 +126,9 @@ pub fn blend_in_place(
     }
 }
 
-/// 读取光标位图为 32bpp BGRA 像素（自上而下）。
-unsafe fn read_cursor_bitmap(info: &ICONINFO) -> Option<(u32, u32, Vec<u8>)> {
-    let hbm = if !info.hbmColor.0.is_null() {
-        info.hbmColor
-    } else {
-        info.hbmMask
-    };
+/// 用指定位深把位图读成「自上而下」的紧凑行缓冲。
+/// bit_count=32 → 每行 w*4 字节 BGRA；bit_count=1 → 每行 ((w+31)/32)*4 字节。
+unsafe fn read_dib_rows(hbm: HBITMAP, bit_count: u16) -> Option<(u32, u32, Vec<u8>)> {
     let mut bm = BITMAP {
         bmType: 0,
         bmWidth: 0,
@@ -142,34 +138,37 @@ unsafe fn read_cursor_bitmap(info: &ICONINFO) -> Option<(u32, u32, Vec<u8>)> {
         bmBitsPixel: 0,
         bmBits: std::ptr::null_mut(),
     };
-    if GetObjectW(hbm.into(), std::mem::size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _)) <= 0 {
+    if GetObjectW(
+        hbm.into(),
+        std::mem::size_of::<BITMAP>() as i32,
+        Some(&mut bm as *mut _ as *mut _),
+    ) <= 0
+    {
         return None;
     }
     let w = bm.bmWidth as u32;
-    // 单色光标的 hbmMask 高度是实际高度的两倍（AND + XOR 两个位面）；
-    // 用 32bpp GetDIBits 读它只能拿到 XOR 位面，这里退化为只读上半部分。
-    let h = if info.hbmColor.0.is_null() {
-        (bm.bmHeight / 2) as u32
-    } else {
-        bm.bmHeight as u32
-    };
+    let h = bm.bmHeight as u32;
     if w == 0 || h == 0 {
         return None;
     }
+    let stride = if bit_count == 1 {
+        ((w + 31) / 32) * 4
+    } else {
+        w * 4
+    };
 
     let hdc = CreateCompatibleDC(None);
     if hdc.is_invalid() {
         return None;
     }
     let old = SelectObject(hdc, hbm.into());
-
     let bmi = BITMAPINFO {
         bmiHeader: BITMAPINFOHEADER {
             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
             biWidth: w as i32,
             biHeight: h as i32,
             biPlanes: 1,
-            biBitCount: 32,
+            biBitCount: bit_count,
             biCompression: BI_RGB.0,
             biSizeImage: 0,
             biXPelsPerMeter: 0,
@@ -179,13 +178,13 @@ unsafe fn read_cursor_bitmap(info: &ICONINFO) -> Option<(u32, u32, Vec<u8>)> {
         },
         bmiColors: [Default::default(); 1],
     };
-    let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+    let mut bits = vec![0u8; (stride * h) as usize];
     let lines = GetDIBits(
         hdc,
         hbm,
         0,
         h,
-        Some(pixels.as_mut_ptr() as *mut _),
+        Some(bits.as_mut_ptr() as *mut _),
         &bmi as *const _ as *mut _,
         DIB_RGB_COLORS,
     );
@@ -197,13 +196,69 @@ unsafe fn read_cursor_bitmap(info: &ICONINFO) -> Option<(u32, u32, Vec<u8>)> {
         return None;
     }
 
-    // GetDIBits 自底向上返回行，翻转为自上而下（与 xcap 帧一致）
-    let row = (w as usize) * 4;
+    // GetDIBits 自底向上返回行，翻转为自上而下（与 xcap 帧一致）。
+    let stride_usize = stride as usize;
     for y in 0..(h as usize / 2) {
-        let a = y * row;
-        let b = (h as usize - 1 - y) * row;
-        let (head, tail) = pixels.split_at_mut(b);
-        head[a..a + row].swap_with_slice(&mut tail[0..row]);
+        let a = y * stride_usize;
+        let b = (h as usize - 1 - y) * stride_usize;
+        let (head, tail) = bits.split_at_mut(b);
+        head[a..a + stride_usize].swap_with_slice(&mut tail[0..stride_usize]);
+    }
+    Some((w, h, bits))
+}
+
+/// 读取光标位图为 32bpp BGRA 像素（自上而下）。
+/// 同时正确处理彩色光标与单色光标（AND/XOR 双位面）——旧实现只读 hbmMask
+/// 上半部分且不做 AND 透明合成，I-beam / 十字等常见单色光标会不可见或变黑块。
+unsafe fn read_cursor_bitmap(info: &ICONINFO) -> Option<(u32, u32, Vec<u8>)> {
+    let has_color = !info.hbmColor.0.is_null();
+    let (w, mask_total_h, mask) = read_dib_rows(info.hbmMask, 1)?;
+    let mask_stride = ((w + 31) / 32) * 4;
+
+    if has_color {
+        let (cw, h, mut pixels) = read_dib_rows(info.hbmColor, 32)?;
+        if cw != w || h != mask_total_h {
+            return None;
+        }
+        // AND 位=1 表示透明；彩色位图 alpha 为 0 时补 255，避免整枚光标被 blend 跳过。
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                let m = mask[y * mask_stride as usize + x / 8];
+                let and_set = ((m >> (7 - (x % 8))) & 1) == 1;
+                let di = (y * w as usize + x) * 4;
+                if and_set {
+                    pixels[di + 3] = 0;
+                } else if pixels[di + 3] == 0 {
+                    pixels[di + 3] = 255;
+                }
+            }
+        }
+        return Some((w, h, pixels));
+    }
+
+    // 单色光标：hbmMask 高 2h，上半 AND、下半 XOR（均已翻转为自上而下）。
+    let h = mask_total_h / 2;
+    if h == 0 {
+        return None;
+    }
+    let mut pixels = vec![0u8; (w as usize) * (h as usize) * 4];
+    for y in 0..h as usize {
+        for x in 0..w as usize {
+            let mi = y * mask_stride as usize + x / 8;
+            let shift = 7 - (x % 8);
+            let and_bit = (mask[mi] >> shift) & 1;
+            let xor_bit = (mask[h as usize * mask_stride as usize + mi] >> shift) & 1;
+            let di = (y * w as usize + x) * 4;
+            if and_bit == 1 {
+                pixels[di + 3] = 0; // 透明
+            } else {
+                let v = if xor_bit == 1 { 255 } else { 0 };
+                pixels[di] = v;
+                pixels[di + 1] = v;
+                pixels[di + 2] = v;
+                pixels[di + 3] = 255;
+            }
+        }
     }
     Some((w, h, pixels))
 }

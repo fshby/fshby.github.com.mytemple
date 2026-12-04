@@ -514,7 +514,7 @@ pub fn precreate_windows(app: &AppHandle, port: u16) {
 
     // 预创建录屏窗口
     if app.get_webview_window("recorder").is_none() {
-        let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v2", port);
+        let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v3", port);
         if let Ok(url_parsed) = url::Url::parse(&url) {
             match tauri::WebviewWindowBuilder::new(
                 app,
@@ -1157,7 +1157,7 @@ fn prepare_recorder_window(app: &AppHandle) {
         }
         _ => (1920.0, 1080.0),
     };
-    let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v2", port);
+    let url = format!("http://127.0.0.1:{}/recorder.html?v=20261201-v3", port);
     let url_parsed = match url::Url::parse(&url) {
         Ok(u) => u,
         Err(e) => {
@@ -1355,6 +1355,80 @@ pub fn handle_recorder_result(app: &AppHandle, image_base64: String, _action: St
     Ok(())
 }
 
+/// 录屏保存：原生「另存为」对话框（IPC 与 HTTP 两条路径统一入口）。
+/// 与截图 save_via_picker 同构：弹框前只取消置顶 + 鼠标穿透，绝不 hide
+/// 发起 IPC 的 recorder WebView（v2.3.28 截图教训：hide 会挂起 WebView2 丢回调）。
+pub async fn recorder_save_via_picker(app: &AppHandle, image_base64: &str, filename: &str) -> Result<(), String> {
+    use base64::Engine;
+    use tauri::Manager as _;
+    use tauri_plugin_dialog::DialogExt;
+
+    let bytes = base64::engine::general_purpose::STANDARD.decode(image_base64)
+        .map_err(|e| format!("base64 解码失败: {}", e))?;
+    if bytes.is_empty() {
+        return Err("录屏内容为空".to_string());
+    }
+    let default_name = if filename.trim().is_empty() {
+        format!("recording_{}.webm", chrono::Local::now().format("%Y%m%d_%H%M%S"))
+    } else {
+        filename.trim().to_string()
+    };
+
+    // 弹框前：recorder 窗取消置顶 + 鼠标穿透，避免无主原生对话框落在它后面。
+    // 与截图 v2.3.29 同一修复口径：不设 parent、不 hide、不操作主窗口。
+    if let Some(win) = app.get_webview_window("recorder") {
+        let _ = win.set_always_on_top(false);
+        let _ = win.set_ignore_cursor_events(true);
+    }
+    log::info!("[recorder] 即将弹出另存为对话框: {}", default_name);
+
+    let result: Result<(), String> = async {
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+        app.dialog().file()
+            .set_title("保存录屏")
+            .set_file_name(&default_name)
+            .add_filter("WebM 视频", &["webm"])
+            .save_file(move |p| {
+                log::info!("[recorder] 另存为对话框已返回: {}", if p.is_some() { "选中路径" } else { "取消" });
+                let _ = tx.send(p.map(|x| x.to_string()));
+            });
+        let picked = match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+            Ok(r) => r.map_err(|_| "保存对话框已关闭（未返回结果）".to_string())?,
+            Err(_) => return Err("保存对话框未响应，请重试".to_string()),
+        };
+        let Some(path) = picked else {
+            log::info!("[recorder] 用户取消保存，未落盘");
+            return Ok(());
+        };
+        let path = std::path::PathBuf::from(path);
+        std::fs::write(&path, &bytes).map_err(|e| format!("录屏保存失败: {}", e))?;
+        log::info!("[recorder] 已另存为: {}", path.display());
+        let _ = app.emit("recorder-saved", serde_json::json!({
+            "path": path.to_string_lossy(),
+            "filename": path.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| default_name.clone()),
+            "size": bytes.len(),
+        }));
+        Ok(())
+    }.await;
+
+    // 对话框结束后恢复 recorder 窗交互状态（成功/取消/失败都恢复）。
+    // 失败不 hide，保留窗口供用户重试；前端 finish() 会在 IPC 正常返回后自行关窗。
+    if let Some(win) = app.get_webview_window("recorder") {
+        let _ = win.set_ignore_cursor_events(false);
+        let _ = win.set_always_on_top(true);
+    }
+    let _ = stop_native_record();
+    release_record_lock();
+    if let Ok(mut guard) = pending_record_bg().lock() {
+        if let Some(bg) = guard.take() {
+            let _ = std::fs::remove_file(&bg.file_path);
+        }
+    }
+    result
+}
+
 // ── 录屏 IPC 命令（前端调用 start / stop） ────────────────
 
 /// 开始原生录屏（xcap DXGI Desktop Duplication）
@@ -1471,13 +1545,41 @@ pub fn stop_native_record() -> Result<(), String> {
     Ok(())
 }
 
-/// 持续从 frame_rx 读帧，编码后 emit 给前端
+/// 无桌面更新时的光标补帧间隔：DXGI 只在 LastPresentTime != 0 时送帧，
+/// 单纯移动鼠标不会产生新帧，必须定时用最近一帧 + 最新光标重合成一帧。
+const CURSOR_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// 把一帧编码为选区 JPEG 并 emit 给 recorder 页。
+fn emit_encoded_frame(app: &AppHandle, raw: &[u8], w: u32, h: u32) -> Result<(), String> {
+    let (jpeg, out_w, out_h) = encode_region_jpeg(raw, w, h)?;
+    let b64 = base64_encode(&jpeg);
+    // base64 原串：recorder.html 用 atob→Blob→createImageBitmap 逐帧解码；
+    // dataUrl 字段保留给 app.js 主窗口降级路径（共用同一份 b64）。
+    let data_url = format!("data:image/jpeg;base64,{}", b64);
+    app.emit_to(
+        "recorder",
+        "native-record-frame",
+        serde_json::json!({
+            "dataUrl": data_url,
+            "base64": b64,
+            "width": out_w,
+            "height": out_h,
+        }),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// 持续从 frame_rx 读帧，编码后 emit 给前端；无新帧时按固定间隔补采样光标。
 fn stream_frames_to_frontend(app: AppHandle) {
-    let mut last_emit = std::time::Instant::now();
+    use std::time::Instant;
+
+    let mut last_emit = Instant::now();
     let min_interval = std::time::Duration::from_millis(50); // ~20fps 上限，降低 CPU 占用
+    let mut last_raw: Option<Vec<u8>> = None;
+    let mut last_w = 0u32;
+    let mut last_h = 0u32;
 
     loop {
-        // 用 try_recv 非阻塞读取，然后 sleep 控制帧率
         let frame = {
             let guard = match record_state().lock() {
                 Ok(g) => g,
@@ -1497,41 +1599,32 @@ fn stream_frames_to_frontend(app: AppHandle) {
             // 帧率节流：太密则跳过（DXGI 可能推送大量相同帧）。
             // 必须 sleep 而不是 continue 忙等：DXGI 帧队列常满，裸 continue 会让此线程
             // 100% 吃满一个核，反过来拖慢编码与前端渲染。
-            let now = std::time::Instant::now();
+            let now = Instant::now();
             if now - last_emit < min_interval {
                 std::thread::sleep(std::time::Duration::from_millis(2));
                 continue;
             }
             last_emit = now;
-
-            let w = frame.width;
-            let h = frame.height;
-            // 只编码选区（无选区则整帧）+ JPEG：避免全屏 PNG 每帧数百 ms + 数 MB IPC 的瓶颈
-            match encode_region_jpeg(&frame.raw, w, h) {
-                Ok((jpeg, out_w, out_h)) => {
-                    let b64 = base64_encode(&jpeg);
-                    // base64 原串：recorder.html 用 atob→Blob→createImageBitmap 逐帧解码，
-                    // 避免旧版单 Image 反复覆写 src 的 onload 竞态。
-                    // dataUrl 字段保留给 app.js 主窗口降级路径（它仍读 payload.dataUrl）；
-                    // 两者共用同一份 b64，仅多一个字符串前缀，不额外编码一次。
-                    let data_url = format!("data:image/jpeg;base64,{}", b64);
-                    let _ = app.emit_to(
-                        "recorder",
-                        "native-record-frame",
-                        serde_json::json!({
-                            "dataUrl": data_url,
-                            "base64": b64,
-                            "width": out_w,
-                            "height": out_h,
-                        }),
-                    );
-                }
-                Err(e) => {
+            last_w = frame.width;
+            last_h = frame.height;
+            last_raw = Some(frame.raw);
+            if let Some(raw) = last_raw.as_ref() {
+                if let Err(e) = emit_encoded_frame(&app, raw, last_w, last_h) {
                     log::warn!("[global-capture] 帧编码失败: {}", e);
                 }
             }
         } else {
-            // 短暂 sleep 避免忙等
+            // 关键修复：dxgi_video_recorder 只在桌面内容变化时 send 帧，
+            // 单纯移动鼠标/点击不改变画面时不会有帧。这里用最近一帧重新合成
+            // 当前光标并主动 emit，视频里才能看到鼠标移动。
+            if last_raw.is_some() && last_emit.elapsed() >= CURSOR_REFRESH_INTERVAL {
+                last_emit = Instant::now();
+                if let Some(raw) = last_raw.as_ref() {
+                    if let Err(e) = emit_encoded_frame(&app, raw, last_w, last_h) {
+                        log::warn!("[global-capture] 光标补帧编码失败: {}", e);
+                    }
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
