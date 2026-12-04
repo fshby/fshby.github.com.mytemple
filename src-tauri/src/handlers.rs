@@ -4235,7 +4235,8 @@ struct RecorderResultRequest {
     action: String,
     #[serde(default)]
     filename: String,
-    #[serde(default)]
+    // 兼容 camelCase 的 savePath（前端 IPC 用 camelCase，HTTP 兜底用 snake_case）
+    #[serde(default, alias = "savePath")]
     save_path: Option<String>,
 }
 
@@ -4266,7 +4267,9 @@ async fn recorder_result_http(Json(req): Json<RecorderResultRequest>) -> impl In
 struct ScreenshotResultRequest {
     image: String,
     action: String,
-    #[serde(default)]
+    // 前端 HTTP 兜底发 camelCase 的 saveDir；同时兼容 snake_case，避免字段名不匹配
+    // 导致自定义目录被静默丢弃、退回 Pictures 默认目录。
+    #[serde(default, alias = "saveDir")]
     save_dir: Option<String>,
 }
 

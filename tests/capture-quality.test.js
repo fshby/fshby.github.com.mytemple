@@ -61,7 +61,7 @@ test("截图：缓存戳已随内容变更递增（预创建窗口页面不刷�
   assert.ok(versions.length >= 1, "预创建 URL 应带版本参数");
   const uniq = [...new Set(versions.map((v) => v.split("=")[1]))];
   assert.equal(uniq.length, 1, "所有截图页 URL 版本必须一致");
-  assert.equal(uniq[0], "20261201-v3", "改了 screenshot.html 就必须递增缓存版本");
+  assert.equal(uniq[0], "20261201-v4", "改了 screenshot.html 就必须递增缓存版本");
 });
 
 // ── 截图保存目录选择 ──────────────────────────────────────
@@ -178,4 +178,69 @@ test("录屏：用 Win32 自绘光标补偿 xcap 的 DXGI 后端（不含光标�
 
   assert.match(cargoToml, /Win32_UI_WindowsAndMessaging/, "windows crate 必须启用 UI feature（GetCursorInfo）");
   assert.match(cargoToml, /Win32_Graphics_Gdi/, "windows crate 必须启用 GDI feature（GetDIBits 读光标位图）");
+});
+
+
+// ── 💾 保存目录：慢速选目录不得被短超时竞速丢弃（真机回归）──────────
+// 历史 bug（v2.3.24/25）：saveToFile 用 4s Promise.race 抢跑，用户在原生对话框
+// 里浏览超过 4 秒就把 IPC 结果判 null，还多弹一个 HTTP 对话框，最终什么都没存。
+// 这里用“会手动 resolve 的受控 setTimeout + 延迟返回的 IPC”行为化复现：
+// 只有不在 IPC 结果返回前用超时判负，慢速选目录才能落盘。
+test("截图：💾 用户慢速选目录时 IPC 结果不被超时竞速丢弃", async () => {
+  const s = shotSrc.indexOf("async function saveToFile()");
+  const e = shotSrc.indexOf("async function confirmEdit(", s);
+  assert.ok(s >= 0 && e > s, "必须能抽取 saveToFile 函数体");
+  const fnSrc = shotSrc.slice(s, e);
+  const calls = [];
+
+  // 受控 setTimeout：把超时回调暂存，测试决定何时触发（模拟“竞速定时器先到”）。
+  const pendingTimers = [];
+  const fakeSetTimeout = (fn) => { pendingTimers.push(fn); return pendingTimers.length; };
+  const factory = new Function("getInvoke", "invoke", "fetch", "log", "confirmEdit", "setTimeout",
+    fnSrc + "\nreturn saveToFile;");
+
+  // IPC 对话框：延迟到测试显式放行才返回目录（模拟用户花数秒浏览选择）。
+  let resolveBrowse;
+  const browsePromise = new Promise((r) => { resolveBrowse = r; });
+  const mockInvoke = async (cmd, args) => {
+    calls.push({ cmd, args: args || {} });
+    if (cmd === "screenshot_browse_folder") return browsePromise;
+    return null;
+  };
+  const saveToFile = factory(
+    () => mockInvoke,
+    mockInvoke,
+    async () => ({ ok: false }),
+    () => {},
+    async (action, dir) => { calls.push({ cmd: "confirmEdit", action, dir }); },
+    fakeSetTimeout
+  );
+
+  let done = false;
+  const p = saveToFile().then(() => { done = true; });
+
+  // 竞速定时器若在 IPC 返回前先触发，旧版会判 null 并走 HTTP / 直接 return。
+  // 先把所有暂存的超时回调全部触发，模拟 4 秒竞速已到。
+  while (pendingTimers.length) pendingTimers.shift()();
+  await new Promise((r) => setImmediate(r));
+  assert.equal(done, false, "超时回调触发时 saveToFile 不得提前结束（否则会丢弃用户选择）");
+
+  // 用户终于选完目录：IPC resolve。
+  resolveBrowse("D:/slow-picked");
+  await p;
+
+  const confirm = calls.find((c) => c.cmd === "confirmEdit");
+  assert.ok(confirm, "慢速选目录后必须继续保存");
+  assert.equal(confirm.dir, "D:/slow-picked", "必须把用户选中的目录带到保存步骤");
+  assert.equal(confirm.action, "both", "💾 保存必须带 both（既落盘又复制）");
+  assert.ok(!calls.some((c) => c.cmd === "fetch" || (c.cmd && c.cmd.url)),
+    "IPC 正常返回目录后不得再弹 HTTP 兜底对话框");
+});
+
+// HTTP 兜底字段名必须与 Rust 结构体对齐（serde 不会自动 camelCase→snake_case）。
+test("截图：HTTP 兜底 saveDir 字段在 Rust 侧有 alias 兼容", () => {
+  const handlers = fs.readFileSync(path.join(root, "src-tauri", "src", "handlers.rs"), "utf8");
+  const req = between(handlers, "struct ScreenshotResultRequest", "async fn screenshot_result_http", "ScreenshotResultRequest");
+  assert.match(req, /save_dir: Option<String>/, "结构体必须接收 save_dir");
+  assert.match(req, /alias\s*=\s*\"saveDir\"/, "必须给 save_dir 加 saveDir 别名，否则 HTTP 路径目录丢失");
 });

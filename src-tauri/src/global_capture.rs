@@ -476,7 +476,7 @@ pub fn precreate_windows(app: &AppHandle, port: u16) {
 
     // 预创建截图窗口
     if app.get_webview_window("screenshot").is_none() {
-        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20261201-v3", port);
+        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20261201-v4", port);
         if let Ok(url_parsed) = url::Url::parse(&url) {
             match tauri::WebviewWindowBuilder::new(
                 app,

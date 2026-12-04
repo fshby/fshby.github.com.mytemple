@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.25",
+    "version":  "2.3.26",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "截图保存按钮可选目录并能打开文件夹；序号大小可调；序号后可跟随文字输入。",
-    "releaseNotes":  "v2.3.25 release. See changelog for details.",
+    "latestReleaseNotes":  "修复截图保存按钮选目录后无法落盘到自定义目录（4 秒超时竞速误丢弃 IPC 结果）；HTTP 兜底补全 camelCase 字段兼容。",
+    "releaseNotes":  "v2.3.26 release. See changelog for details.",
     "releaseDate":  "2026-12-04"
 }

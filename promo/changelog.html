@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.25</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.26</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.26">v2.3.26</a> — 💾 保存目录修复：去掉 4 秒超时竞速（慢速选目录被误判取消），HTTP 兜底补 camelCase 字段兼容</li>
             <li><a href="#v2.3.25">v2.3.25</a> — 截图标注三处修复：保存可选目录、序号大小可调、序号后可跟随文字输入</li>
             <li><a href="#v2.3.24">v2.3.24</a> — 截图保存改为弹目录选择、对号复制剪贴板；录屏首轮修复（WDA 抓屏隐身，不再 hide 窗口）</li>
             <li><a href="#v2.3.23">v2.3.23</a> — 截图/录屏体验修复：截图提速、录屏动态画面与鼠标光标捕获</li>
@@ -135,6 +136,32 @@
             <li><a href="#v1.8.93">v1.8.93</a> — 界面与体验升级 + 性能优化</li>
           </ul>
         </div>
+
+                <article class="doc-section reveal" id="v2.3.26">
+          <h3>v2.3.26 · 💾 保存目录修复</h3>
+<p>真机反馈：点 💾 选了自定义目录后，截图并没有保存到该目录。本版定位并修复根因。</p>
+
+          <h4>根因：4 秒超时竞速丢弃了用户的选择</h4>
+          <ul>
+            <li><code>saveToFile()</code> 用 <code>Promise.race([invoke('screenshot_browse_folder'), 4s 超时])</code> 抢跑。原生文件夹对话框由用户手动浏览选择，耗时几秒到几十秒都很正常；一旦超过 4 秒，竞速就把 IPC 结果判为 <code>null</code> 并丢弃。</li>
+            <li>判 null 后又走 HTTP 兜底再弹一个目录对话框，用户选完第一个却没人接收，最终什么都没落盘。</li>
+            <li>补充：HTTP 兜底 POST 的 JSON 用 <code>saveDir</code>（camelCase），Rust 结构体字段名是 <code>save_dir</code>（snake_case），serde 不会自动转换——降级路径下目录也会被静默丢弃、退回 Pictures 默认目录。</li>
+          </ul>
+
+          <h4>修复</h4>
+          <ul>
+            <li><code>saveToFile()</code> 移除短超时竞速：IPC 可用时只等对话框真正返回；正常返回 <code>null</code>（用户取消）直接保持截图界面，绝不弹第二个对话框；只有 IPC 命令抛错才降级 HTTP。</li>
+            <li>Rust <code>ScreenshotResultRequest.save_dir</code> 与 <code>RecorderResultRequest.save_path</code> 各加 <code>#[serde(alias)]</code> 兼容 camelCase，双保险。</li>
+            <li>截图页缓存戳递增 <code>20261201-v4</code>，避免预创建窗口吃旧版页面。</li>
+          </ul>
+
+          <h4>实测</h4>
+          <ul>
+            <li>行为化回归锁：模拟「用户慢速选目录 + 超时定时器抢跑」，断言 IPC 结果不被丢弃、目录带到保存步骤、不弹第二个框；自动化测试 <b>395/395</b>。</li>
+          </ul>
+
+          <p class="doc-meta">本次只修复截图保存目录链路；文档读写、公式渲染、云端分享、局域网共享、录屏与既有标注功能完全不变。</p>
+        </article>
 
                 <article class="doc-section reveal" id="v2.3.25">
           <h3>v2.3.25 · 截图标注三处修复</h3>

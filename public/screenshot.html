@@ -1062,28 +1062,36 @@ function drawMosaicRect(ctx, x, y, w, h, blockSize) {
 // 取消则保持截图界面不动（用户可继续标注或改点 ✓ 复制）。
 async function saveToFile() {
   let dir = null;
-  // Tauri dialog 可能被全屏置顶窗口挡住而永久 pending，必须加超时竞速
-  const withTimeout = (p, ms) => Promise.race([
-    p, new Promise(res => setTimeout(() => res(null), ms))
-  ]);
+  // HTTP 兜底：仅在无 Tauri IPC 或 IPC 命令抛错时使用（纯浏览器预览场景）。
+  const httpBrowse = async () => {
+    const res = await fetch('/api/browse-folder', { method: 'POST' });
+    if (res && res.ok) {
+      const body = await res.json();
+      return body?.data?.path ?? body?.path ?? null;
+    }
+    return null;
+  };
+  // ⚠️ 不能用短超时竞速抢跑：原生目录对话框由用户手动浏览选择，耗时几秒到几十秒都正常。
+  // 旧版用 4s Promise.race，用户还没选完就把 IPC 结果判为 null 丢弃，还额外弹第二个 HTTP
+  // 对话框，最终什么都没保存 —— 真机「💾 选了目录却存不到」的根因。
+  // 后端 screenshot_browse_folder 已在弹框前 minimize + 取消置顶、选完恢复，对话框可见可交互，
+  // 用户点「选择文件夹」/「取消」都必然 resolve，无需竞速兜底。
   try {
     if (getInvoke()) {
-      dir = await withTimeout(invoke('screenshot_browse_folder'), 4000);
+      // IPC 可用：正常返回 null 即用户主动取消，直接保持界面，绝不弹第二个 HTTP 对话框。
+      dir = await invoke('screenshot_browse_folder');
       log('saveToFile: IPC 目录返回 ' + JSON.stringify(dir));
-    }
-    if (!dir) {
-      const res = await withTimeout(fetch('/api/browse-folder', { method: 'POST' }), 4000);
-      if (res && res.ok) {
-        const body = await res.json();
-        dir = body?.data?.path ?? body?.path ?? null;
-      }
+    } else {
+      dir = await httpBrowse();
       log('saveToFile: HTTP 目录返回 ' + JSON.stringify(dir));
     }
   } catch (err) {
-    log('saveToFile: 目录选择失败: ' + (err?.message || err));
+    // IPC 命令本身抛错才降级 HTTP；用户取消走的是正常返回 null，不会进这里。
+    log('saveToFile: IPC 目录选择失败，尝试 HTTP 兜底: ' + (err?.message || err));
+    try { dir = await httpBrowse(); } catch (_) {}
   }
   if (!dir) {
-    log('saveToFile: 未获取到目录，保持截图界面');
+    log('saveToFile: 未获取到目录（用户取消或不可用），保持截图界面');
     return;
   }
   await confirmEdit('both', dir);
