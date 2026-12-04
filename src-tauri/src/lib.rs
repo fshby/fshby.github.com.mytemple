@@ -2210,15 +2210,9 @@ pub async fn screenshot_result(
     //      「画面消失但没有保存界面」的根因）。
     //    - 这里只取消置顶，让另存为对话框能正常显示在最前；关窗统一放到对话框结束之后。
     if action == "save" && save_dir.as_deref().map_or(true, |s| s.trim().is_empty()) {
-        use tauri::Manager as _;
-        if let Some(win) = app_handle.get_webview_window("screenshot") {
-            let _ = win.set_always_on_top(false);
-        }
-        if let Some(main) = app_handle.get_webview_window("main") {
-            let _ = main.show();
-            let _ = main.unminimize();
-            let _ = main.set_focus();
-        }
+        // IPC 与 HTTP 两条路径都汇入 save_via_picker：弹框前窗口状态处理（取消置顶 +
+        // 鼠标穿透，绝不 hide）、对话框结束后的收复位都在那里统一完成。
+        log::info!("[screenshot] screenshot_result 走 save_via_picker (IPC)");
         return crate::global_capture::save_via_picker(&app_handle, &image_base64).await;
     }
 

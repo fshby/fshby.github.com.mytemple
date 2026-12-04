@@ -4278,7 +4278,18 @@ async fn screenshot_result_http(Json(req): Json<ScreenshotResultRequest>) -> imp
         Some(h) => h.clone(),
         None => return json_err(StatusCode::INTERNAL_SERVER_ERROR, "AppHandle 未初始化"),
     };
-    // 先关闭窗口，再后台保存（不阻塞 HTTP 响应）
+    // ⚠️ 路径 B 修复（v2.3.29）：截图窗是 External HTTP 页面，IPC 一旦不可用，
+    // 前端就走这条 HTTP 兜底。旧实现直接 close + 退回 Pictures，根本不弹另存为对话框，
+    // 与 IPC 路径行为不一致 —— 真机「画面消失但没有保存界面」的根因之一。
+    // 现在两条路径都汇入 save_via_picker，行为完全一致。
+    if req.action == "save" && req.save_dir.as_deref().map_or(true, |s| s.trim().is_empty()) {
+        log::info!("[screenshot] screenshot_result_http 走 save_via_picker (HTTP 兜底)");
+        return match crate::global_capture::save_via_picker(&app_handle, &req.image).await {
+            Ok(_) => raw_json(serde_json::json!({ "ok": true })),
+            Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+    }
+    // ✓ 复制 / 预置目录：先关窗，再后台保存（不阻塞 HTTP 响应）
     crate::global_capture::close_screenshot_window(&app_handle);
     let app_clone = app_handle.clone();
     tokio::task::spawn_blocking(move || {

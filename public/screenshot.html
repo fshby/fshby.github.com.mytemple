@@ -1075,9 +1075,19 @@ async function confirmEdit(action, saveDir) {
   // 健壮性检查：确保必要变量有效，防止 confirmEdit 在异常状态下抛错导致锁卡死
   if (!region || !bgImg || !annoCanvas || !scaleX || !scaleY) {
     log('confirmEdit: 状态异常，region/bgImg/annoCanvas/scaleX/scaleY 不完整，走 cleanupAndClose');
+    window.__mtSubmitting = false;
     cleanupAndClose();
     return;
   }
+
+  // 防止用户连点 💾 / ✓ 造成重复提交（重复弹另存为对话框会让用户困惑）。
+  // ⚠️ 锁必须在函数入口立即置位：toBlob/FileReader 是异步的，若等到生成完 base64
+  // 才置位，两次快速点击会都通过检查、各弹一次另存为对话框（真机竞态）。
+  if (window.__mtSubmitting) {
+    log('confirmEdit: 已有提交在进行中，忽略本次点击');
+    return;
+  }
+  window.__mtSubmitting = true;
 
   // 生成最终截图（背景裁剪 + 标注叠加）
   // 使用 scaleX/scaleY 将 CSS 坐标转换为物理像素坐标
@@ -1088,13 +1098,12 @@ async function confirmEdit(action, saveDir) {
   const cctx = cropCanvas.getContext('2d');
   const sx = Math.max(0, Math.round(region.x * scaleX));
   const sy = Math.max(0, Math.round(region.y * scaleY));
-  // 从背景图（物理像素）裁剪
   try {
     cctx.drawImage(bgImg, sx, sy, sw, sh, 0, 0, sw, sh);
-    // 标注画布是 CSS 像素尺寸，缩放到物理像素
     cctx.drawImage(annoCanvas, region.x, region.y, region.w, region.h, 0, 0, sw, sh);
   } catch (drawErr) {
     log('confirmEdit: drawImage 失败: ' + (drawErr?.message || drawErr));
+    window.__mtSubmitting = false;
     cleanupAndClose();
     return;
   }
@@ -1109,70 +1118,98 @@ async function confirmEdit(action, saveDir) {
   } catch (blobErr) {
     log('confirmEdit: toBlob 异常: ' + (blobErr?.message || blobErr));
   }
-  if (!blob) { cleanupAndClose(); return; }
+  if (!blob) { window.__mtSubmitting = false; cleanupAndClose(); return; }
 
-  // 先标记为非激活（立即允许下一次截图被检测到）
+  // FileReader 转 base64（同样带超时保护）
+  let base64 = null;
+  try {
+    base64 = await Promise.race([
+      new Promise((res, rej) => {
+        const reader = new FileReader();
+        reader.onload = () => res(reader.result.split(',')[1]);
+        reader.onerror = () => rej(reader.error || new Error('FileReader error'));
+        reader.readAsDataURL(blob);
+      }),
+      new Promise((_, rej) => setTimeout(() => rej(new Error('FileReader 超时')), 5000)),
+    ]);
+  } catch (readErr) {
+    log('confirmEdit: FileReader 失败: ' + (readErr?.message || readErr));
+    window.__mtSubmitting = false;
+    cleanupAndClose();
+    return;
+  }
+
+  // ── 架构级收敛（v2.3.29）：画面销毁推迟到后端确认之后 ──────────
+  // 旧实现在这里就 remove overlay DOM + 重置所有全局变量，一旦后续 IPC/HTTP 保存
+  // 失败（路径 A/B/C），画面已消失、数据在 reader.onload 里丢失，用户无法重试。
+  // 现在：只做「视觉消解」（隐藏 overlay），保留 region/bgImg/annoCanvas 等状态，
+  // 让后端在对话框结束后统一 reset；若两条提交路径都失败，则恢复画面让用户重试。
   isActive = false;
-  // 清理所有事件监听器和 DOM（防止残留）
-  removeAllDocumentListeners();
   const overlayEl = document.getElementById('screenshotOverlay');
-  if (overlayEl) overlayEl.remove();
+  if (overlayEl) overlayEl.style.display = 'none';
   const ocrModalEl = document.querySelector('.ocr-result-modal');
   if (ocrModalEl) ocrModalEl.remove();
-  // 释放上一次截图的 blob URL（防止内存泄漏）
-  if (bgImg && bgImg.src && bgImg.src.startsWith('blob:')) {
-    try { URL.revokeObjectURL(bgImg.src); } catch (_) {}
-  }
-  // 重置全局变量（确保下一次截图从干净状态开始）
-  // 关键：bgImg、tagCounter、currentTool 等必须全部重置，防止下次截图状态残留
-  overlay = null; canvas = null; ctx = null;
-  annoCanvas = null; annoCtx = null; toolbar = null;
-  tooltip = null; hint = null;
-  annotations = []; redoStack = [];
-  isDrawing = false; brushPath = null;
-  startPos = null; curPos = null;
-  textInputEl = null; mosaicCanvas = null;
-  bgImg = null; bgImgWidth = 0; bgImgHeight = 0;
-  scaleX = 1; scaleY = 1;
-  tagCounter = 0;
-  currentTool = 'rectangle';
-  currentColor = '#ff3333';
-  currentWidth = 4;
-  currentFontSize = 18;
 
-  // FileReader 添加超时保护：防止 readAsDataURL 在大图片时卡住
-  let saved = false;
-  const reader = new FileReader();
-  const saveTimeout = setTimeout(() => {
-    if (!saved) {
-      log('confirmEdit: FileReader 超时 5s，走 closeWindow 兜底');
-      closeWindow();
-    }
-  }, 5000);
-  reader.onload = () => {
-    saved = true;
-    clearTimeout(saveTimeout);
-    const base64 = reader.result.split(',')[1];
-    // 优先走 IPC（会先关窗口再后台保存）
+  // 恢复画面：提交失败时把 overlay 重新显示，清掉提交锁，让用户能继续操作/重试。
+  const restoreOnFailure = (reason) => {
+    window.__mtSubmitting = false;
+    isActive = true;
+    const ov = document.getElementById('screenshotOverlay');
+    if (ov) ov.style.display = '';
+    log('confirmEdit: 保存提交失败（' + reason + '），已恢复画面供重试');
+    // 用 toast 提示（不阻塞、几秒后消失），避免用户以为程序卡死
+    showSaveTip('保存未成功，截图已保留，请点 💾 重试');
+  };
+
+  // 提交成功后的前端兜底清理：后端正常会 eval __mtScreenshotReset，
+  // 这里再做一次幂等清理，防止后端 eval 丢失时状态残留。
+  const finalizeOnSuccess = () => {
+    window.__mtSubmitting = false;
+    resetScreenshotUI();
+    log('confirmEdit: 保存提交完成，UI 已复位');
+  };
+
+  // 优先走 IPC（截图窗 External 页面 IPC 可能不稳定，失败则 HTTP 兜底）；
+  // 两条路径现在都会弹另存为对话框，行为一致。
+  const doHttp = () => httpPost('/api/screenshot/result', {
+    image: base64, action: action || 'copy', saveDir: saveDir || null
+  });
+
+  if (getInvoke()) {
     invoke('screenshot_result', {
       imageBase64: base64,
       action: action || 'copy',
       saveDir: saveDir || null
-    }).catch((e) => {
+    }).then(finalizeOnSuccess).catch((e) => {
       log('screenshot_result IPC failed, trying HTTP fallback: ' + (e?.message || e));
-      // IPC 失败时降级：HTTP 保存 + 关闭窗口（saveDir 一并带上）
-      httpPost('/api/screenshot/result', { image: base64, action: action || 'copy', saveDir: saveDir || null })
-        .then(() => httpPost('/api/screenshot/close').catch(() => {}))
-        .catch(() => { httpPost('/api/screenshot/close').catch(() => {}); });
+      doHttp().then(finalizeOnSuccess).catch((e2) => {
+        log('screenshot_result HTTP fallback failed: ' + (e2?.message || e2));
+        restoreOnFailure('IPC + HTTP 均失败');
+      });
     });
-  };
-  reader.onerror = () => {
-    saved = true;
-    clearTimeout(saveTimeout);
-    log('confirmEdit: FileReader.onerror，走 closeWindow 兜底');
-    closeWindow();
-  };
-  reader.readAsDataURL(blob);
+  } else {
+    doHttp().then(finalizeOnSuccess).catch((e) => {
+      log('screenshot_result HTTP failed: ' + (e?.message || e));
+      restoreOnFailure('HTTP 失败');
+    });
+  }
+}
+
+// 轻量提示条：保存失败时显示，几秒后自动消失，不阻塞交互。
+function showSaveTip(msg) {
+  let tip = document.getElementById('mtSaveTip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.id = 'mtSaveTip';
+    tip.style.cssText = 'position:fixed;left:50%;top:24px;transform:translateX(-50%);' +
+      'background:rgba(30,41,59,.94);color:#fff;padding:10px 18px;border-radius:8px;' +
+      'font-size:14px;z-index:2147483647;box-shadow:0 4px 18px rgba(0,0,0,.3);';
+    document.body.appendChild(tip);
+  }
+  tip.textContent = msg;
+  tip.style.display = 'block';
+  clearTimeout(window.__mtSaveTipTimer);
+  window.__mtSaveTipTimer = setTimeout(() => { tip.style.display = 'none'; }, 4000);
 }
 
 async function doOCR() {

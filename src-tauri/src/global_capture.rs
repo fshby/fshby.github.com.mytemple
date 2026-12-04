@@ -476,7 +476,7 @@ pub fn precreate_windows(app: &AppHandle, port: u16) {
 
     // 预创建截图窗口
     if app.get_webview_window("screenshot").is_none() {
-        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20261201-v5", port);
+        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20261201-v6", port);
         if let Ok(url_parsed) = url::Url::parse(&url) {
             match tauri::WebviewWindowBuilder::new(
                 app,
@@ -868,42 +868,39 @@ pub fn handle_screenshot_result(
     Ok(())
 }
 
-/// 💾 保存截图：以主窗口为 parent 弹原生「另存为」对话框，用户直接选路径与文件名。
+/// 💾 保存截图：弹原生「另存为」对话框，用户直接选路径与文件名。
 ///
-/// 与旧的「先选目录再回填」两段式相比，这里一次性完成，并修正两个真机痛点：
-///  1) 截图窗已在 screenshot_result 里先关闭 —— 画面立刻消解，不再挡住对话框；
-///  2) 以主窗口为 parent —— 对话框层级正常、可获得焦点，能正常选中保存。
-/// 另存为对话框本身比 FolderBrowserDialog 友好：可改文件名、可任意选目录、保存按钮明确。
+/// 架构级收敛（v2.3.29）——不再假设截图窗 IPC 一定可用，IPC 与 HTTP 两条调用路径
+/// 都汇入本函数，行为完全一致：
+///  1) 弹框前截图窗只做「取消置顶 + 鼠标穿透」，绝不 hide/close —— hide 会让
+///     WebView2 挂起、dialog 回调丢失（v2.3.27 真机根因）；
+///  2) 不设 parent、不主动 show/unminimize/focus 主窗口 —— 项目里所有已知能用的
+///     对话框（导出 export_save_as、导入、browse-folder）都是纯 `dialog().file()...save_file()`，
+///     set_parent 是截图另存为独有的可疑操作，移除以对齐稳定路径；
+///  3) 对话框结束后（成功/取消/超时/失败）统一恢复鼠标状态并关窗复位。
 ///
-/// 用户取消对话框时只关窗、不落盘，返回 Ok(())（不视为错误）。
+/// 用户取消返回 Ok(())（不视为错误）；对话框失败/超时返回 Err，调用方据此让前端恢复画面重试。
 pub async fn save_via_picker(app: &AppHandle, image_base64: &str) -> Result<(), String> {
     use base64::Engine;
     use tauri::Manager as _;
     use tauri_plugin_dialog::DialogExt;
 
-    // ⚠️ 截图窗此时仍然可见（只是前端移除了 overlay DOM，画面已消解）——绝不能先 hide：
-    //    hide 会让 WebView2 挂起，而本命令正由截图窗发起、dialog 回调挂在其 IPC 通道上。
-    //    统一由本函数在对话框结束后调用 close_screenshot_window 收尾。
-    // 用 async 块包住主流程，无论保存成功 / 用户取消 / 中途出错，退出时都关窗复位。
     let result: Result<(), String> = async {
         let bytes = base64::engine::general_purpose::STANDARD.decode(image_base64)
             .map_err(|e| format!("base64 解码失败: {}", e))?;
         let default_name = format!("screenshot_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S"));
 
-        let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
-        let mut builder = app.dialog().file();
-        if let Some(main) = app.get_webview_window("main") {
-            // 主窗口若被最小化/隐藏（全局快捷键截图场景），对话框 parent 不可见会导致
-            // 「弹不出来或选不中」——先恢复并聚焦主窗口再设为 parent。
-            if !main.is_visible().unwrap_or(false) {
-                let _ = main.show();
-            }
-            let _ = main.unminimize();
-            let _ = main.set_focus();
-            builder = builder.set_parent(&main);
+        // 弹框前：截图窗取消置顶 + 鼠标穿透，让它既不遮挡视觉也不拦截鼠标。
+        // ⚠️ 绝不 hide —— WebView2 挂起会让 dialog 回调丢失（v2.3.27 根因）。
+        if let Some(win) = app.get_webview_window("screenshot") {
+            let _ = win.set_always_on_top(false);
+            let _ = win.set_ignore_cursor_events(true);
         }
         log::info!("[screenshot] 即将弹出另存为对话框: {}", default_name);
-        builder
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+        // 与项目里已知能用的对话框写法完全一致：不设 parent、不操作主窗口。
+        app.dialog().file()
             .set_title("保存截图")
             .set_file_name(&default_name)
             .add_filter("PNG 图片", &["png"])
@@ -912,8 +909,7 @@ pub async fn save_via_picker(app: &AppHandle, image_base64: &str) -> Result<(), 
                 let _ = tx.send(p.map(|x| x.to_string()));
             });
 
-        // 兜底：对话框回调若因异常丢失，120s 后关窗复位并报错（不抢跑正常选择——
-        // 用户手动浏览目录很少超过 2 分钟；超时只用于避免永久卡在空白截图界面）。
+        // 兜底：对话框回调若因异常丢失，120s 后关窗复位并报错（不抢跑正常选择）。
         let picked = match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
             Ok(r) => r.map_err(|_| "保存对话框已关闭（未返回结果）".to_string())?,
             Err(_) => {
@@ -938,9 +934,19 @@ pub async fn save_via_picker(app: &AppHandle, image_base64: &str) -> Result<(), 
         Ok(())
     }.await;
 
-    // 对话框结束（或失败）后才关窗：此时画面早已由前端 DOM 消解，关窗只做释放锁/复位。
-    close_screenshot_window(app);
-    log::info!("[screenshot] save_via_picker 收尾，截图窗已关闭");
+    // 对话框结束后恢复截图窗交互状态。
+    // ⚠️ 成功/取消才关窗；失败（超时/写盘错误）时保留窗口，让前端 restoreOnFailure
+    // 能恢复画面供用户重试 —— 若失败也 hide，用户会看到「画面消失且没保存」的死局。
+    if let Some(win) = app.get_webview_window("screenshot") {
+        let _ = win.set_ignore_cursor_events(false);
+        let _ = win.set_always_on_top(true);
+    }
+    if result.is_ok() {
+        close_screenshot_window(app);
+        log::info!("[screenshot] save_via_picker 成功/取消，截图窗已关闭");
+    } else {
+        log::warn!("[screenshot] save_via_picker 失败，保留截图窗供前端恢复画面重试: {:?}", result.as_ref().err());
+    }
     result
 }
 

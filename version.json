@@ -1,7 +1,7 @@
 {
-    "version":  "2.3.28",
+    "version":  "2.3.29",
     "downloadUrl":  "https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe",
-    "latestReleaseNotes":  "修复截图保存弹不出另存为对话框：不再在弹框前隐藏截图窗口（会挂起 WebView 导致对话框回调丢失），改为对话框结束后再关窗；主窗口先恢复聚焦，另存为 120 秒无响应兜底复位。",
-    "releaseNotes":  "v2.3.28 release. See changelog for details.",
+    "latestReleaseNotes":  "截图保存架构级修复：IPC与HTTP两条路径统一弹另存为对话框；弹框前不hide截图窗、不设parent并让鼠标穿透；保存失败保留画面可重试（含重试提示），防重复提交。",
+    "releaseNotes":  "v2.3.29 release. See changelog for details.",
     "releaseDate":  "2026-12-04"
 }

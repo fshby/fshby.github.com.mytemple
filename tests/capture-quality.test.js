@@ -61,7 +61,7 @@ test("截图：缓存戳已随内容变更递增（预创建窗口页面不刷�
   assert.ok(versions.length >= 1, "预创建 URL 应带版本参数");
   const uniq = [...new Set(versions.map((v) => v.split("=")[1]))];
   assert.equal(uniq.length, 1, "所有截图页 URL 版本必须一致");
-  assert.equal(uniq[0], "20261201-v5", "改了 screenshot.html 就必须递增缓存版本");
+  assert.equal(uniq[0], "20261201-v6", "改了 screenshot.html 就必须递增缓存版本");
 });
 
 // ── 截图保存：一段式（前端生成图片 → 后端关窗+另存为）──────
@@ -76,26 +76,55 @@ test("截图：💾 一段式保存，✓ 复制保持原行为", () => {
   assert.doesNotMatch(save, /Promise\.race|setTimeout/, "前端不得再用短超时竞速");
 });
 
-test("截图：💾 弹框前不关窗，对话框结束后才关窗复位（v2.3.27 真机根因）", () => {
+test("截图：IPC 与 HTTP 两条路径都汇入 save_via_picker（架构级收敛）", () => {
   const result = between(libSrc, "pub async fn screenshot_result(", "/// 截图保存按钮", "screenshot_result");
   assert.match(result, /action == "save"/, "仅 💾 保存走另存为；✓ 复制走原剪贴板链路");
   assert.match(result, /map_or\(true/, "save 且无预置目录时才弹另存为");
-  // ⚠️ v2.3.27 根因：弹框前 hide 截图窗 → WebView2 挂起 → dialog 回调丢失 → 没有保存界面。
-  // 画面消解由前端 confirmEdit 移除 #screenshotOverlay DOM 完成，后端不得再 hide。
+  assert.match(result, /save_via_picker/, "IPC 路径必须走 save_via_picker");
+  // 弹框前不得 hide/close 截图窗（WebView2 挂起 → dialog 回调丢失）。
   const saveBranch = result.slice(result.indexOf('if action == "save"'), result.indexOf("save_via_picker"));
   assert.doesNotMatch(saveBranch, /close_screenshot_window|\.hide\(\)/, "弹另存为前不得关闭/hide 截图窗");
-  assert.match(saveBranch, /set_always_on_top\(false\)/, "弹框前只取消置顶，让对话框能显示在前");
 
+  // ⚠️ v2.3.29 根因：External HTTP 页面上 IPC 可能不可用，前端走 HTTP 兜底 handler。
+  // 旧 handler 直接 close + 退回 Pictures，根本不弹对话框 →「画面消失但没有保存界面」。
+  const handlers = fs.readFileSync(path.join(root, "src-tauri", "src", "handlers.rs"), "utf8");
+  const httpSave = between(handlers, "async fn screenshot_result_http(", "/// GET /api/screenshot/bg", "screenshot_result_http");
+  assert.match(httpSave, /action == "save"/, "HTTP handler 必须识别 action=save");
+  assert.match(httpSave, /save_via_picker/, "HTTP 兜底路径也必须弹另存为对话框（与 IPC 行为一致）");
+});
+
+test("截图：save_via_picker 不设 parent、不 hide、失败保留窗口", () => {
   const picker = between(captureSrc, "pub async fn save_via_picker(", "fn copy_image_to_clipboard", "save_via_picker");
-  assert.match(picker, /get_webview_window\("main"\)/, "必须以主窗口为 parent，否则对话框无主、选不中");
-  assert.match(picker, /\.set_parent\(&main\)/, "必须把主窗口设为 dialog parent");
+  assert.match(picker, /set_ignore_cursor_events\(true\)/, "弹框前必须让截图窗鼠标穿透，避免挡住对话框");
+  assert.doesNotMatch(picker, /set_parent/, "不得设 dialog parent —— 项目其他可用对话框都不设，set_parent 是层级异常嫌疑源");
+  assert.doesNotMatch(picker, /\.hide\(\)/, "弹框前绝不 hide 截图窗（WebView2 挂起）");
   assert.match(picker, /save_file\(/, "必须用另存为对话框（可直接改文件名/选目录）");
   assert.match(picker, /set_file_name/, "另存为必须给默认文件名");
   const iAwait = picker.indexOf("let picked");
   const iClose = picker.search(/\n\s*close_screenshot_window\(app\);/);
-  assert.ok(iAwait >= 0 && iClose > iAwait, "关窗必须在对话框结束后，否则 dialog 回调丢失（画面已由前端 DOM 消解）");
-  assert.match(picker, /return Ok\(\(\)\)/, "取消对话框只关窗不落盘，不报错");
+  assert.ok(iAwait >= 0 && iClose > iAwait, "关窗必须在对话框结束后");
+  // 失败时保留窗口供前端恢复画面重试（否则「画面消失且没保存」死局）。
+  assert.match(picker, /result\.is_ok\(\)/, "只有成功/取消才关窗，失败必须保留截图窗");
+  assert.match(picker, /set_ignore_cursor_events\(false\)/, "对话框结束后恢复鼠标捕获");
   assert.match(picker, /copy_image_to_clipboard/, "保存仍保持复制到剪贴板的既有语义");
+});
+
+test("截图：前端保存失败保留画面可重试（架构级收敛）", () => {
+  const ce = between(shotSrc, "async function confirmEdit(", "// 轻量提示条", "confirmEdit");
+  // 画面销毁推迟：提交前只隐藏 overlay 视觉，不 resetScreenshotUI / 不 revoke blob。
+  const iSubmit = ce.indexOf("window.__mtSubmitting = true;");
+  const iHide = ce.indexOf("overlayEl.style.display = 'none'");
+  assert.ok(iSubmit >= 0 && iHide > iSubmit, "提交前先标记 submitting 再隐藏画面");
+  assert.doesNotMatch(ce.slice(0, iSubmit), /resetScreenshotUI\(\)|revokeObjectURL/,
+    "提交前不得销毁画面状态（失败后无法重试）");
+  // 失败恢复：两条路径都失败时恢复画面 + 提示。
+  assert.match(ce, /restoreOnFailure/, "必须有失败恢复函数");
+  assert.match(ce, /ov\.style\.display = ''/, "失败时重新显示 overlay 供重试");
+  assert.match(ce, /isActive = true/, "失败时恢复激活状态");
+  // IPC + HTTP 双路径。
+  assert.match(ce, /invoke\('screenshot_result'/, "必须优先走 IPC");
+  assert.match(ce, /doHttp\(\)/, "必须有 HTTP 兜底");
+  assert.match(ce, /doHttp\(\)\.then\(finalizeOnSuccess\)/, "HTTP 兜底成功也要清理 UI");
 });
 
 // ── 录屏动态画面 ──────────────────────────────────────────
