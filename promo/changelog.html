@@ -24,7 +24,7 @@
         <a href="index.html#downloads">版本下载</a>
       </nav>
       <div class="nav-actions">
-        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.27</a>
+        <a class="button button-primary button-small" href="https://mytemple.fshby.cc/downloads/MyTempleKnowledge_Setup.exe" download>下载 v2.3.28</a>
       </div>
       <button class="menu-toggle" type="button" aria-label="打开导航" aria-expanded="false" data-menu-toggle><span></span><span></span></button>
     </header>
@@ -40,6 +40,7 @@
         <div class="changelog-toc reveal">
           <h3>版本索引</h3>
           <ul>
+            <li><a href="#v2.3.28">v2.3.28</a> — 💾 另存为修复：弹框前不再 hide 截图窗（会挂起 WebView 导致回调丢失），改到对话框结束后再关窗</li>
             <li><a href="#v2.3.27">v2.3.27</a> — 💾 保存交互重做：一段式（先关截图窗再以主窗口为 parent 弹另存为对话框），画面即消解、对话框可选中</li>
             <li><a href="#v2.3.26">v2.3.26</a> — 💾 保存目录修复：去掉 4 秒超时竞速（慢速选目录被误判取消），HTTP 兜底补 camelCase 字段兼容</li>
             <li><a href="#v2.3.25">v2.3.25</a> — 截图标注三处修复：保存可选目录、序号大小可调、序号后可跟随文字输入</li>
@@ -138,7 +139,28 @@
           </ul>
         </div>
 
-                <article class="doc-section reveal" id="v2.3.27">
+                <article class="doc-section reveal" id="v2.3.28">
+          <h3>v2.3.28 · 💾 另存为对话框修复</h3>
+<p>反馈：点 💾 保存后截图画面消失了，但<b>没有出现文件保存界面</b>。本版修复对话框弹不出来的问题。</p>
+
+          <h4>根因：弹框前 hide 了发起 IPC 的截图窗口</h4>
+          <ul>
+            <li>v2.3.27 在弹出「另存为」对话框<b>之前</b>调用了 <code>close_screenshot_window</code>，其中 <code>win.hide()</code> 会让 WebView2 挂起。</li>
+            <li>而 <code>screenshot_result</code> 这个 IPC 命令正是由截图窗发起的——dialog 回调与 oneshot 回复通道都挂在它的 IPC 通道上，窗口被 hide 后对话框弹不出来、回调也丢失。</li>
+            <li>画面消解本来就由前端移除 <code>#screenshotOverlay</code> DOM 完成（用户已看到画面消失），后端这次 hide 是多余且有害的。</li>
+          </ul>
+
+          <h4>修复：关窗移到对话框结束之后</h4>
+          <ul>
+            <li>弹框前只取消截图窗置顶，让另存为对话框能正常显示在前；</li>
+            <li>恢复并聚焦主窗口作为 dialog parent，避免对话框无主、选不中；</li>
+            <li>关窗统一放到对话框结束之后——保存成功 / 用户取消 / 中途异常都会复位；</li>
+            <li>另存为对话框 120 秒无回调时兜底报错并关窗，避免永久卡在空白界面；</li>
+            <li>补充 dialog 弹出与回调日志，便于真机定位。</li>
+          </ul>
+          <p>自动化测试 395/395 通过，官网校验 16/16。</p>
+              </article>
+<article class="doc-section reveal" id="v2.3.27">
           <h3>v2.3.27 · 💾 保存交互重做</h3>
 <p>反馈：点保存后截图画面没有消解，弹出的文件管理器无法正常选中保存，用户友好性极差。本版把保存流程整体重做。</p>
 

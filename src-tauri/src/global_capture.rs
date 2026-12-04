@@ -881,45 +881,67 @@ pub async fn save_via_picker(app: &AppHandle, image_base64: &str) -> Result<(), 
     use tauri::Manager as _;
     use tauri_plugin_dialog::DialogExt;
 
-    let bytes = base64::engine::general_purpose::STANDARD.decode(image_base64)
-        .map_err(|e| format!("base64 解码失败: {}", e))?;
-    let default_name = format!("screenshot_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+    // ⚠️ 截图窗此时仍然可见（只是前端移除了 overlay DOM，画面已消解）——绝不能先 hide：
+    //    hide 会让 WebView2 挂起，而本命令正由截图窗发起、dialog 回调挂在其 IPC 通道上。
+    //    统一由本函数在对话框结束后调用 close_screenshot_window 收尾。
+    // 用 async 块包住主流程，无论保存成功 / 用户取消 / 中途出错，退出时都关窗复位。
+    let result: Result<(), String> = async {
+        let bytes = base64::engine::general_purpose::STANDARD.decode(image_base64)
+            .map_err(|e| format!("base64 解码失败: {}", e))?;
+        let default_name = format!("screenshot_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S"));
 
-    let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
-    let mut builder = app.dialog().file();
-    if let Some(main) = app.get_webview_window("main") {
-        // 主窗口若被最小化/隐藏（全局快捷键截图场景），对话框 parent 不可见会导致
-        // 「弹不出来或选不中」——先恢复主窗口再设为 parent。
-        if !main.is_visible().unwrap_or(false) {
-            let _ = main.show();
+        let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+        let mut builder = app.dialog().file();
+        if let Some(main) = app.get_webview_window("main") {
+            // 主窗口若被最小化/隐藏（全局快捷键截图场景），对话框 parent 不可见会导致
+            // 「弹不出来或选不中」——先恢复并聚焦主窗口再设为 parent。
+            if !main.is_visible().unwrap_or(false) {
+                let _ = main.show();
+            }
+            let _ = main.unminimize();
+            let _ = main.set_focus();
+            builder = builder.set_parent(&main);
         }
-        let _ = main.unminimize();
-        builder = builder.set_parent(&main);
-    }
-    builder
-        .set_title("保存截图")
-        .set_file_name(&default_name)
-        .add_filter("PNG 图片", &["png"])
-        .save_file(move |p| {
-            let _ = tx.send(p.map(|x| x.to_string()));
-        });
+        log::info!("[screenshot] 即将弹出另存为对话框: {}", default_name);
+        builder
+            .set_title("保存截图")
+            .set_file_name(&default_name)
+            .add_filter("PNG 图片", &["png"])
+            .save_file(move |p| {
+                log::info!("[screenshot] 另存为对话框已返回: {}", if p.is_some() { "选中路径" } else { "取消" });
+                let _ = tx.send(p.map(|x| x.to_string()));
+            });
 
-    let picked = rx.await.map_err(|_| "保存对话框已关闭".to_string())?;
-    let Some(path) = picked else {
-        log::info!("[screenshot] 用户取消保存，未落盘");
-        return Ok(());
-    };
-    let path = std::path::PathBuf::from(path);
-    std::fs::write(&path, &bytes)
-        .map_err(|e| format!("保存截图失败: {}", e))?;
-    log::info!("[screenshot] 已另存为: {}", path.display());
+        // 兜底：对话框回调若因异常丢失，120s 后关窗复位并报错（不抢跑正常选择——
+        // 用户手动浏览目录很少超过 2 分钟；超时只用于避免永久卡在空白截图界面）。
+        let picked = match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+            Ok(r) => r.map_err(|_| "保存对话框已关闭（未返回结果）".to_string())?,
+            Err(_) => {
+                log::warn!("[screenshot] 另存为对话框 120s 无回调，判定异常并复位");
+                return Err("保存对话框未响应，请重试".to_string());
+            }
+        };
+        let Some(path) = picked else {
+            log::info!("[screenshot] 用户取消保存，未落盘");
+            return Ok(());
+        };
+        let path = std::path::PathBuf::from(path);
+        std::fs::write(&path, &bytes)
+            .map_err(|e| format!("保存截图失败: {}", e))?;
+        log::info!("[screenshot] 已另存为: {}", path.display());
 
-    // 保持「保存时也复制到剪贴板」的既有语义（对标微信截图）
-    match copy_image_to_clipboard(&bytes) {
-        Ok(_) => log::info!("[screenshot] 已复制到剪贴板"),
-        Err(e) => log::warn!("[screenshot] 复制到剪贴板失败: {}", e),
-    }
-    Ok(())
+        // 保持「保存时也复制到剪贴板」的既有语义（对标微信截图）
+        match copy_image_to_clipboard(&bytes) {
+            Ok(_) => log::info!("[screenshot] 已复制到剪贴板"),
+            Err(e) => log::warn!("[screenshot] 复制到剪贴板失败: {}", e),
+        }
+        Ok(())
+    }.await;
+
+    // 对话框结束（或失败）后才关窗：此时画面早已由前端 DOM 消解，关窗只做释放锁/复位。
+    close_screenshot_window(app);
+    log::info!("[screenshot] save_via_picker 收尾，截图窗已关闭");
+    result
 }
 
 fn copy_image_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {

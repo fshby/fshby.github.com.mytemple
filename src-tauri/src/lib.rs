@@ -2201,18 +2201,30 @@ pub async fn screenshot_result(
     action: String,
     save_dir: Option<String>,
 ) -> Result<(), String> {
-    // ① 先立即关闭截图窗口 —— 画面立刻消解、释放锁、前端复位。
-    //    必须在弹保存对话框之前做：截图窗是全屏置顶 overlay，不关掉会挡住对话框导致"选不中"。
-    crate::global_capture::close_screenshot_window(&app_handle);
-
-    // ② 💾 保存：action=save 且没有预置目录时，以主窗口为 parent 弹原生「另存为」对话框。
-    //    另存为对话框可直接改文件名、选任意目录、保存按钮明确，比 FolderBrowserDialog 友好；
-    //    以主窗口为 parent 保证对话框层级正常、可获得焦点（无 parent 会落在置顶窗后面选不中）。
+    // 💾 保存：action=save 且没有预置目录时，以主窗口为 parent 弹原生「另存为」对话框。
+    // ⚠️ 绝不能在弹框前 hide/close 截图窗口：
+    //    - 画面消解由前端 confirmEdit 移除 #screenshotOverlay DOM 完成（用户已看到画面消失），
+    //      后端再 hide 是多余的；
+    //    - 更致命的是 hide() 会让 WebView2 挂起，而这个 IPC 命令正是由截图窗发起的——
+    //      dialog 回调/oneshot 回复通道挂在它上面，hide 后 dialog 弹不出来（真机 v2.3.27
+    //      「画面消失但没有保存界面」的根因）。
+    //    - 这里只取消置顶，让另存为对话框能正常显示在最前；关窗统一放到对话框结束之后。
     if action == "save" && save_dir.as_deref().map_or(true, |s| s.trim().is_empty()) {
+        use tauri::Manager as _;
+        if let Some(win) = app_handle.get_webview_window("screenshot") {
+            let _ = win.set_always_on_top(false);
+        }
+        if let Some(main) = app_handle.get_webview_window("main") {
+            let _ = main.show();
+            let _ = main.unminimize();
+            let _ = main.set_focus();
+        }
         return crate::global_capture::save_via_picker(&app_handle, &image_base64).await;
     }
 
-    // ③ ✓ 复制 / 预置目录的旧调用方：后台线程处理（PowerShell 阻塞 1-3s，不卡 async runtime）
+    // ✓ 复制 / 预置目录的旧调用方：先关窗再后台处理（PowerShell 阻塞 1-3s，不卡 async runtime）。
+    crate::global_capture::close_screenshot_window(&app_handle);
+
     tauri::async_runtime::spawn_blocking(move || {
         let _ = crate::global_capture::handle_screenshot_result(&app_handle, image_base64, action, save_dir);
     });

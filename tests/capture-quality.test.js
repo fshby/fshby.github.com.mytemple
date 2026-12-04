@@ -76,19 +76,24 @@ test("截图：💾 一段式保存，✓ 复制保持原行为", () => {
   assert.doesNotMatch(save, /Promise\.race|setTimeout/, "前端不得再用短超时竞速");
 });
 
-test("截图：后端先关窗再以主窗口 parent 弹另存为（可改文件名）", () => {
+test("截图：💾 弹框前不关窗，对话框结束后才关窗复位（v2.3.27 真机根因）", () => {
   const result = between(libSrc, "pub async fn screenshot_result(", "/// 截图保存按钮", "screenshot_result");
-  const iClose = result.indexOf("close_screenshot_window");
-  const iPicker = result.indexOf("save_via_picker");
-  assert.ok(iClose >= 0 && iPicker > iClose, "必须先关截图窗（画面消解）再弹另存为，顺序错误会挡住对话框");
   assert.match(result, /action == "save"/, "仅 💾 保存走另存为；✓ 复制走原剪贴板链路");
+  assert.match(result, /map_or\(true/, "save 且无预置目录时才弹另存为");
+  // ⚠️ v2.3.27 根因：弹框前 hide 截图窗 → WebView2 挂起 → dialog 回调丢失 → 没有保存界面。
+  // 画面消解由前端 confirmEdit 移除 #screenshotOverlay DOM 完成，后端不得再 hide。
+  const saveBranch = result.slice(result.indexOf('if action == "save"'), result.indexOf("save_via_picker"));
+  assert.doesNotMatch(saveBranch, /close_screenshot_window|\.hide\(\)/, "弹另存为前不得关闭/hide 截图窗");
+  assert.match(saveBranch, /set_always_on_top\(false\)/, "弹框前只取消置顶，让对话框能显示在前");
 
   const picker = between(captureSrc, "pub async fn save_via_picker(", "fn copy_image_to_clipboard", "save_via_picker");
   assert.match(picker, /get_webview_window\("main"\)/, "必须以主窗口为 parent，否则对话框无主、选不中");
   assert.match(picker, /\.set_parent\(&main\)/, "必须把主窗口设为 dialog parent");
   assert.match(picker, /save_file\(/, "必须用另存为对话框（可直接改文件名/选目录）");
   assert.match(picker, /set_file_name/, "另存为必须给默认文件名");
-  assert.match(result, /map_or\(true/, "save 且无预置目录时才弹另存为");
+  const iAwait = picker.indexOf("let picked");
+  const iClose = picker.search(/\n\s*close_screenshot_window\(app\);/);
+  assert.ok(iAwait >= 0 && iClose > iAwait, "关窗必须在对话框结束后，否则 dialog 回调丢失（画面已由前端 DOM 消解）");
   assert.match(picker, /return Ok\(\(\)\)/, "取消对话框只关窗不落盘，不报错");
   assert.match(picker, /copy_image_to_clipboard/, "保存仍保持复制到剪贴板的既有语义");
 });
