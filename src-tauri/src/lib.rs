@@ -2201,9 +2201,18 @@ pub async fn screenshot_result(
     action: String,
     save_dir: Option<String>,
 ) -> Result<(), String> {
-    // 先立即关闭窗口（防止保存过程中窗口挡在屏幕上，用户以为卡死）
+    // ① 先立即关闭截图窗口 —— 画面立刻消解、释放锁、前端复位。
+    //    必须在弹保存对话框之前做：截图窗是全屏置顶 overlay，不关掉会挡住对话框导致"选不中"。
     crate::global_capture::close_screenshot_window(&app_handle);
-    // 后台线程处理保存/剪贴板（PowerShell 调用阻塞 1-3 秒，不能卡住 async runtime）
+
+    // ② 💾 保存：action=save 且没有预置目录时，以主窗口为 parent 弹原生「另存为」对话框。
+    //    另存为对话框可直接改文件名、选任意目录、保存按钮明确，比 FolderBrowserDialog 友好；
+    //    以主窗口为 parent 保证对话框层级正常、可获得焦点（无 parent 会落在置顶窗后面选不中）。
+    if action == "save" && save_dir.as_deref().map_or(true, |s| s.trim().is_empty()) {
+        return crate::global_capture::save_via_picker(&app_handle, &image_base64).await;
+    }
+
+    // ③ ✓ 复制 / 预置目录的旧调用方：后台线程处理（PowerShell 阻塞 1-3s，不卡 async runtime）
     tauri::async_runtime::spawn_blocking(move || {
         let _ = crate::global_capture::handle_screenshot_result(&app_handle, image_base64, action, save_dir);
     });
@@ -2211,29 +2220,26 @@ pub async fn screenshot_result(
 }
 
 /// 截图保存按钮：弹出原生「选择文件夹」对话框，返回用户指定目录（取消返回 None）。
-/// 复用 dialog 插件，与 recorder_browse_folder / 批量导出图片同款，不写死 Pictures。
+/// ⚠️ 必须以主窗口为 parent：无 parent 的「无主」对话框会落在全屏置顶的截图窗后面，
+/// 用户表现为"文件管理器弹不出来/选不中"。不再 minimize 截图窗（无边框透明窗 minimize 不可靠，
+/// 且会制造"画面还在但对话框也在"的混乱态）——主流程已改为先关窗再弹对话框（见 screenshot_result）。
 #[tauri::command]
 pub async fn screenshot_browse_folder(app_handle: tauri::AppHandle) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
     use tauri::Manager as _;
-    // 截图窗口全屏置顶，会挡住原生文件夹对话框；临时取消置顶并最小化，
-    // 让对话框可见可交互，选完立即恢复（否则用户看到"点了没反应"）。
-    let win = app_handle.get_webview_window("screenshot");
-    if let Some(w) = &win {
-        let _ = w.set_always_on_top(false);
-        let _ = w.minimize();
-    }
     let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
-    app_handle.dialog().file().pick_folder(move |p| {
+    let mut builder = app_handle.dialog().file();
+    if let Some(main) = app_handle.get_webview_window("main") {
+        if !main.is_visible().unwrap_or(false) {
+            let _ = main.show();
+        }
+        let _ = main.unminimize();
+        builder = builder.set_parent(&main);
+    }
+    builder.pick_folder(move |p| {
         let _ = tx.send(p.map(|x| x.to_string()));
     });
-    let picked = rx.await.map_err(|_| "Dialog canceled".to_string())?;
-    if let Some(w) = &win {
-        let _ = w.unminimize();
-        let _ = w.set_always_on_top(true);
-        let _ = w.set_focus();
-    }
-    Ok(picked)
+    rx.await.map_err(|_| "Dialog canceled".to_string())
 }
 
 /// 截图窗口请求 OCR 识别

@@ -476,7 +476,7 @@ pub fn precreate_windows(app: &AppHandle, port: u16) {
 
     // 预创建截图窗口
     if app.get_webview_window("screenshot").is_none() {
-        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20261201-v4", port);
+        let url = format!("http://127.0.0.1:{}/screenshot.html?v=20261201-v5", port);
         if let Ok(url_parsed) = url::Url::parse(&url) {
             match tauri::WebviewWindowBuilder::new(
                 app,
@@ -865,6 +865,60 @@ pub fn handle_screenshot_result(
         }
     }
 
+    Ok(())
+}
+
+/// 💾 保存截图：以主窗口为 parent 弹原生「另存为」对话框，用户直接选路径与文件名。
+///
+/// 与旧的「先选目录再回填」两段式相比，这里一次性完成，并修正两个真机痛点：
+///  1) 截图窗已在 screenshot_result 里先关闭 —— 画面立刻消解，不再挡住对话框；
+///  2) 以主窗口为 parent —— 对话框层级正常、可获得焦点，能正常选中保存。
+/// 另存为对话框本身比 FolderBrowserDialog 友好：可改文件名、可任意选目录、保存按钮明确。
+///
+/// 用户取消对话框时只关窗、不落盘，返回 Ok(())（不视为错误）。
+pub async fn save_via_picker(app: &AppHandle, image_base64: &str) -> Result<(), String> {
+    use base64::Engine;
+    use tauri::Manager as _;
+    use tauri_plugin_dialog::DialogExt;
+
+    let bytes = base64::engine::general_purpose::STANDARD.decode(image_base64)
+        .map_err(|e| format!("base64 解码失败: {}", e))?;
+    let default_name = format!("screenshot_{}.png", chrono::Local::now().format("%Y%m%d_%H%M%S"));
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let mut builder = app.dialog().file();
+    if let Some(main) = app.get_webview_window("main") {
+        // 主窗口若被最小化/隐藏（全局快捷键截图场景），对话框 parent 不可见会导致
+        // 「弹不出来或选不中」——先恢复主窗口再设为 parent。
+        if !main.is_visible().unwrap_or(false) {
+            let _ = main.show();
+        }
+        let _ = main.unminimize();
+        builder = builder.set_parent(&main);
+    }
+    builder
+        .set_title("保存截图")
+        .set_file_name(&default_name)
+        .add_filter("PNG 图片", &["png"])
+        .save_file(move |p| {
+            let _ = tx.send(p.map(|x| x.to_string()));
+        });
+
+    let picked = rx.await.map_err(|_| "保存对话框已关闭".to_string())?;
+    let Some(path) = picked else {
+        log::info!("[screenshot] 用户取消保存，未落盘");
+        return Ok(());
+    };
+    let path = std::path::PathBuf::from(path);
+    std::fs::write(&path, &bytes)
+        .map_err(|e| format!("保存截图失败: {}", e))?;
+    log::info!("[screenshot] 已另存为: {}", path.display());
+
+    // 保持「保存时也复制到剪贴板」的既有语义（对标微信截图）
+    match copy_image_to_clipboard(&bytes) {
+        Ok(_) => log::info!("[screenshot] 已复制到剪贴板"),
+        Err(e) => log::warn!("[screenshot] 复制到剪贴板失败: {}", e),
+    }
     Ok(())
 }
 

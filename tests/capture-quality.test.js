@@ -61,36 +61,36 @@ test("截图：缓存戳已随内容变更递增（预创建窗口页面不刷�
   assert.ok(versions.length >= 1, "预创建 URL 应带版本参数");
   const uniq = [...new Set(versions.map((v) => v.split("=")[1]))];
   assert.equal(uniq.length, 1, "所有截图页 URL 版本必须一致");
-  assert.equal(uniq[0], "20261201-v4", "改了 screenshot.html 就必须递增缓存版本");
+  assert.equal(uniq[0], "20261201-v5", "改了 screenshot.html 就必须递增缓存版本");
 });
 
-// ── 截图保存目录选择 ──────────────────────────────────────
-test("截图：💾 保存必须先弹目录选择，✓ 复制保持原行为", () => {
+// ── 截图保存：一段式（前端生成图片 → 后端关窗+另存为）──────
+test("截图：💾 一段式保存，✓ 复制保持原行为", () => {
   const click = between(shotSrc, "function onToolbarClick(e)", "function inRegion(", "onToolbarClick");
-  assert.match(click, /\.anno-save'\)\)\s*\{\s*saveToFile\(\)/, "💾 必须走 saveToFile（弹目录）");
+  assert.match(click, /\.anno-save'\)\)\s*\{\s*saveToFile\(\)/, "💾 必须走 saveToFile");
   assert.match(click, /\.anno-confirm'\)\)\s*\{\s*confirmEdit\('copy'\)/, "✓ 必须保持 confirmEdit('copy') 不变");
-  assert.doesNotMatch(click, /\.anno-save'\)\)\s*\{\s*confirmEdit/, "💾 不得再直接 confirmEdit 写死 Pictures");
 
   const save = between(shotSrc, "async function saveToFile()", "async function confirmEdit(", "saveToFile");
-  assert.match(save, /screenshot_browse_folder/, "IPC 路径必须调 screenshot_browse_folder 原生对话框");
-  assert.match(save, /\/api\/browse-folder/, "HTTP 兜底必须复用 /api/browse-folder");
-  assert.match(save, /if \(!dir\)[\s\S]{0,80}return/, "取消目录选择必须保持截图界面，不保存不关窗");
-  assert.match(save, /confirmEdit\('both',\s*dir\)/, "选中目录后带 saveDir 走保存");
+  assert.match(save, /confirmEdit\('save'\)/, "💾 必须一段式提交 confirmEdit('save')，目录/对话框交给后端");
+  assert.doesNotMatch(save, /screenshot_browse_folder/, "前端不得再自己弹目录对话框（会与截图窗抢层级）");
+  assert.doesNotMatch(save, /Promise\.race|setTimeout/, "前端不得再用短超时竞速");
 });
 
-test("截图：saveDir 经由 IPC + HTTP 两路传给后端", () => {
-  const confirm = between(shotSrc, "async function confirmEdit(action, saveDir)", "async function doOCR()", "confirmEdit");
-  assert.match(confirm, /invoke\('screenshot_result'[\s\S]{0,200}saveDir:/, "IPC 必须带 saveDir");
-  assert.match(confirm, /httpPost\('\/api\/screenshot\/result'[\s\S]{0,200}saveDir:/, "HTTP 兜底必须带 saveDir");
+test("截图：后端先关窗再以主窗口 parent 弹另存为（可改文件名）", () => {
+  const result = between(libSrc, "pub async fn screenshot_result(", "/// 截图保存按钮", "screenshot_result");
+  const iClose = result.indexOf("close_screenshot_window");
+  const iPicker = result.indexOf("save_via_picker");
+  assert.ok(iClose >= 0 && iPicker > iClose, "必须先关截图窗（画面消解）再弹另存为，顺序错误会挡住对话框");
+  assert.match(result, /action == "save"/, "仅 💾 保存走另存为；✓ 复制走原剪贴板链路");
 
-  assert.match(libSrc, /pub async fn screenshot_browse_folder/, "必须有目录选择 IPC 命令");
-  assert.match(libSrc, /tauri_cmd::screenshot_browse_folder/, "目录选择命令必须注册到 generate_handler");
-  assert.match(libSrc, /pub async fn screenshot_result\([\s\S]{0,200}save_dir: Option<String>/, "screenshot_result 命令必须接收 save_dir");
-
-  const handler = captureSrc;
-  assert.match(handler, /fn handle_screenshot_result\([\s\S]{0,220}save_dir: Option<String>/, "后端保存函数必须接收 save_dir");
-  assert.match(handler, /save_dir[\s\S]{0,200}PathBuf::from/, "指定目录时必须用该目录");
-  assert.match(handler, /unwrap_or_else\([\s\S]{0,200}Pictures/, "未指定目录时回退 Pictures");
+  const picker = between(captureSrc, "pub async fn save_via_picker(", "fn copy_image_to_clipboard", "save_via_picker");
+  assert.match(picker, /get_webview_window\("main"\)/, "必须以主窗口为 parent，否则对话框无主、选不中");
+  assert.match(picker, /\.set_parent\(&main\)/, "必须把主窗口设为 dialog parent");
+  assert.match(picker, /save_file\(/, "必须用另存为对话框（可直接改文件名/选目录）");
+  assert.match(picker, /set_file_name/, "另存为必须给默认文件名");
+  assert.match(result, /map_or\(true/, "save 且无预置目录时才弹另存为");
+  assert.match(picker, /return Ok\(\(\)\)/, "取消对话框只关窗不落盘，不报错");
+  assert.match(picker, /copy_image_to_clipboard/, "保存仍保持复制到剪贴板的既有语义");
 });
 
 // ── 录屏动态画面 ──────────────────────────────────────────
@@ -181,60 +181,29 @@ test("录屏：用 Win32 自绘光标补偿 xcap 的 DXGI 后端（不含光标�
 });
 
 
-// ── 💾 保存目录：慢速选目录不得被短超时竞速丢弃（真机回归）──────────
-// 历史 bug（v2.3.24/25）：saveToFile 用 4s Promise.race 抢跑，用户在原生对话框
-// 里浏览超过 4 秒就把 IPC 结果判 null，还多弹一个 HTTP 对话框，最终什么都没存。
-// 这里用“会手动 resolve 的受控 setTimeout + 延迟返回的 IPC”行为化复现：
-// 只有不在 IPC 结果返回前用超时判负，慢速选目录才能落盘。
-test("截图：💾 用户慢速选目录时 IPC 结果不被超时竞速丢弃", async () => {
+// ── 💾 保存：前端立即完成、不阻塞在对话框（真机回归）──────────
+// 历史 bug（v2.3.24/25）：前端自己弹目录对话框，截图窗还开着挡住对话框，
+// 且 4s 竞速抢跑丢弃结果 —— 真机「画面不消解 + 文件管理器选不中」。
+// 新流程：前端只负责生成图片并立即提交，对话框全在后端关窗后弹出。
+test("截图：💾 saveToFile 立即提交，不在前端等待对话框", async () => {
   const s = shotSrc.indexOf("async function saveToFile()");
   const e = shotSrc.indexOf("async function confirmEdit(", s);
   assert.ok(s >= 0 && e > s, "必须能抽取 saveToFile 函数体");
   const fnSrc = shotSrc.slice(s, e);
   const calls = [];
 
-  // 受控 setTimeout：把超时回调暂存，测试决定何时触发（模拟“竞速定时器先到”）。
-  const pendingTimers = [];
-  const fakeSetTimeout = (fn) => { pendingTimers.push(fn); return pendingTimers.length; };
-  const factory = new Function("getInvoke", "invoke", "fetch", "log", "confirmEdit", "setTimeout",
-    fnSrc + "\nreturn saveToFile;");
+  const factory = new Function("invoke", "log", "confirmEdit", fnSrc + "\nreturn saveToFile;");
+  const mockInvoke = async (cmd, args) => { calls.push({ cmd, args: args || {} }); return null; };
+  const saveToFile = factory(mockInvoke, () => {}, async (action, dir) => {
+    calls.push({ cmd: "confirmEdit", action, dir });
+  });
 
-  // IPC 对话框：延迟到测试显式放行才返回目录（模拟用户花数秒浏览选择）。
-  let resolveBrowse;
-  const browsePromise = new Promise((r) => { resolveBrowse = r; });
-  const mockInvoke = async (cmd, args) => {
-    calls.push({ cmd, args: args || {} });
-    if (cmd === "screenshot_browse_folder") return browsePromise;
-    return null;
-  };
-  const saveToFile = factory(
-    () => mockInvoke,
-    mockInvoke,
-    async () => ({ ok: false }),
-    () => {},
-    async (action, dir) => { calls.push({ cmd: "confirmEdit", action, dir }); },
-    fakeSetTimeout
-  );
-
-  let done = false;
-  const p = saveToFile().then(() => { done = true; });
-
-  // 竞速定时器若在 IPC 返回前先触发，旧版会判 null 并走 HTTP / 直接 return。
-  // 先把所有暂存的超时回调全部触发，模拟 4 秒竞速已到。
-  while (pendingTimers.length) pendingTimers.shift()();
-  await new Promise((r) => setImmediate(r));
-  assert.equal(done, false, "超时回调触发时 saveToFile 不得提前结束（否则会丢弃用户选择）");
-
-  // 用户终于选完目录：IPC resolve。
-  resolveBrowse("D:/slow-picked");
-  await p;
+  await saveToFile();
 
   const confirm = calls.find((c) => c.cmd === "confirmEdit");
-  assert.ok(confirm, "慢速选目录后必须继续保存");
-  assert.equal(confirm.dir, "D:/slow-picked", "必须把用户选中的目录带到保存步骤");
-  assert.equal(confirm.action, "both", "💾 保存必须带 both（既落盘又复制）");
-  assert.ok(!calls.some((c) => c.cmd === "fetch" || (c.cmd && c.cmd.url)),
-    "IPC 正常返回目录后不得再弹 HTTP 兜底对话框");
+  assert.ok(confirm, "saveToFile 必须调用 confirmEdit");
+  assert.equal(confirm.action, "save", "💾 保存必须以 action=save 提交");
+  assert.ok(!calls.some((c) => c.cmd === "screenshot_browse_folder"), "前端不得弹目录对话框");
 });
 
 // HTTP 兜底字段名必须与 Rust 结构体对齐（serde 不会自动 camelCase→snake_case）。
